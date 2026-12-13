@@ -12,9 +12,11 @@ class Config(BaseSettings):
 
     openai_api_key: str = Field(default=None, alias="OPENAI_API_KEY")
 
-    local_data_folder: Path = Field(default=None, alias="LOCAL_DATA_FOLDER")
+    local_data_folder: Path = Field(default=Path(".data"), alias="LOCAL_DATA_FOLDER")
 
-    data_sources_config_path: Path = Field(default=None, alias="DATA_SOURCES_CONFIG_PATH")
+    data_sources_config_path: Path = Field(
+        default=Path("portrait_search/data_sources/config.yaml"), alias="DATA_SOURCES_CONFIG_PATH"
+    )
     nexusmods_api_key: str = Field(default=None, alias="NEXUSMODS_API_KEY")
 
     embedder_type: EmbedderType = Field(
@@ -27,4 +29,13 @@ class Config(BaseSettings):
 
     experiment: str = Field(default=None, alias="EXPERIMENT")
 
-    model_config = SettingsConfigDict(str_strip_whitespace=True)
+    catalog_sources_path: Path = Field(default=Path("sources.yaml"), alias="CATALOG_SOURCES_PATH")
+    catalog_encoder: str = Field(default="google/siglip2-base-patch16-384", alias="CATALOG_ENCODER")
+    catalog_ai_detector: str = Field(default="haywoodsloan/ai-image-detector-deploy", alias="CATALOG_AI_DETECTOR")
+
+    # Settings without a default are only needed by some of the commands, so they may stay empty
+    model_config = SettingsConfigDict(str_strip_whitespace=True, validate_default=False)
+
+    @property
+    def catalog_folder(self) -> Path:
+        return self.local_data_folder / "catalog"

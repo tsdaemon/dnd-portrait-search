@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CRPG portrait</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: light-dark(#f2f3f1, #16191b);
+    --text: light-dark(#1b2022, #e6e9e7);
+    --muted: light-dark(#5b6569, #9aa5a8);
+    --line: light-dark(#d3d8d6, #343b3f);
+    --accent: light-dark(#0f6b62, #62c9bb);
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.45 system-ui, sans-serif; }
+  main { max-width: 1240px; margin: 0 auto; padding: 20px; }
+  a { color: var(--accent); }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  h1 { font-size: 1.5rem; margin: 0 0 4px; overflow-wrap: anywhere; }
+  .muted { color: var(--muted); margin: 0; overflow-wrap: anywhere; }
+  #view { display: flex; flex-wrap: wrap; gap: 28px; align-items: flex-start; margin-top: 16px; }
+  #smaller { display: flex; flex-wrap: wrap; gap: 20px; align-items: flex-start; margin-top: 24px; }
+  #side { flex: 1 1 300px; min-width: 0; }
+  figure { margin: 0; max-width: 100%; }
+  figcaption { margin-top: 6px; font-size: .875rem; color: var(--muted); }
+  img { display: block; max-width: 100%; height: auto; border-radius: 6px; background: var(--line); }
+  #full img { max-height: calc(100vh - 110px); width: auto; }
+</style>
+</head>
+<body>
+<main>
+  <a id="back" href="/">Back to search</a>
+  <p id="status" class="muted" role="status"></p>
+  <div id="view" hidden>
+    <div id="full"></div>
+    <div id="side">
+      <h1 id="name"></h1>
+      <p class="muted" id="credit"></p>
+      <p class="muted" id="game"></p>
+      <div id="smaller"></div>
+    </div>
+  </div>
+</main>
+<script>
+  const id = location.pathname.split("/").pop();
+  const byId = name => document.getElementById(name);
+  const LABELS = { full: "Full length", medium: "Medium", small: "Small" };
+
+  if (document.referrer.startsWith(location.origin + "/?")) byId("back").href = document.referrer;
+
+  function figure(size, name) {
+    const link = document.createElement("a");
+    link.href = `/originals/${id}/${size}`;
+    const image = document.createElement("img");
+    image.alt = `${name}, ${LABELS[size].toLowerCase()}`;
+    const caption = document.createElement("figcaption");
+    caption.textContent = LABELS[size];
+    image.addEventListener("load", () => {
+      caption.textContent = `${LABELS[size]}, ${image.naturalWidth} × ${image.naturalHeight}`;
+    });
+    image.src = link.href;
+    link.append(image);
+    const node = document.createElement("figure");
+    node.append(link, caption);
+    return node;
+  }
+
+  async function show() {
+    const response = await fetch(`/api/portraits/${id}`);
+    if (response.status === 404) {
+      byId("status").textContent = "This portrait is not in the catalog anymore.";
+      return;
+    }
+    if (!response.ok) throw new Error(response.status);
+    const { portrait, sizes } = await response.json();
+    const name = portrait.name ?? "Unnamed portrait";
+    document.title = `${name} – CRPG portrait`;
+    byId("name").textContent = name;
+    byId("game").textContent = portrait.game;
+    if (portrait.source_url) {
+      const link = document.createElement("a");
+      link.href = portrait.source_url;
+      link.target = "_blank";
+      link.rel = "noopener";
+      link.textContent = portrait.source_title;
+      byId("credit").append(link);
+    } else {
+      byId("credit").append(portrait.source_title);
+    }
+    if (portrait.author) byId("credit").append(` by ${portrait.author}`);
+    for (const size of sizes) byId(size === "full" ? "full" : "smaller").append(figure(size, name));
+    if (!sizes.length) byId("status").textContent = "The files of this portrait were moved or deleted from the pack folder.";
+    byId("view").hidden = false;
+  }
+
+  show().catch(() => {
+    byId("status").textContent = "Could not load the portrait. Check that the server is running and reload the page.";
+  });
+</script>
+</body>
+</html>

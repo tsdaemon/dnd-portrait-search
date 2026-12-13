@@ -11,6 +11,7 @@ import pytest
 from aioresponses import aioresponses
 from dependency_injector import providers
 
+from portrait_search.core.config import Config
 from portrait_search.core.mongodb import get_database
 from portrait_search.dependencies import Container
 
@@ -44,6 +45,8 @@ def mock_responses() -> Generator[aioresponses, Any, Any]:
 
 @pytest.fixture
 async def mongodb_database_for_test() -> AsyncGenerator[str, Any]:
+    if not Config().mongodb_uri:
+        pytest.skip("MONGODB_URI is not set, run 'task test:all' to test with a temporary database")
     characters = string.ascii_letters + string.digits
     db_name = "test_database_" + "".join(secrets.choice(characters) for _ in range(10))
 

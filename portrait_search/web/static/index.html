@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CRPG portrait search</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: light-dark(#f2f3f1, #16191b);
+    --surface: light-dark(#ffffff, #202528);
+    --text: light-dark(#1b2022, #e6e9e7);
+    --muted: light-dark(#5b6569, #9aa5a8);
+    --line: light-dark(#d3d8d6, #343b3f);
+    --accent: light-dark(#0f6b62, #62c9bb);
+    --on-accent: light-dark(#ffffff, #10201e);
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.45 system-ui, sans-serif; }
+  main, footer { max-width: 1240px; margin: 0 auto; padding: 0 20px; }
+  h1 { font-size: 1.25rem; margin: 28px 0 14px; }
+  form { display: grid; gap: 12px; }
+  .query { display: flex; gap: 8px; }
+  input[type=search] {
+    flex: 1; min-width: 0; padding: 12px 14px; font: inherit; font-size: 1.1rem;
+    color: inherit; background: var(--surface); border: 1px solid var(--line); border-radius: 8px;
+  }
+  button { padding: 0 22px; font: inherit; font-weight: 600; border: 0; border-radius: 8px;
+    background: var(--accent); color: var(--on-accent); cursor: pointer; }
+  .filters { display: flex; flex-wrap: wrap; gap: 8px 20px; align-items: center; }
+  fieldset { display: flex; border: 1px solid var(--line); border-radius: 8px; padding: 0; margin: 0; overflow: hidden; }
+  fieldset label { cursor: pointer; }
+  fieldset span { display: block; padding: 7px 14px; }
+  fieldset input { position: absolute; opacity: 0; }
+  fieldset input:checked + span { background: var(--accent); color: var(--on-accent); }
+  fieldset input:focus-visible + span { outline: 2px solid var(--text); outline-offset: -4px; }
+  select { padding: 7px 10px; font: inherit; color: inherit; background: var(--surface);
+    border: 1px solid var(--line); border-radius: 8px; max-width: 100%; }
+  #status { min-height: 1.5em; margin: 18px 0 12px; color: var(--muted); }
+  #results { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 22px 16px;
+    list-style: none; margin: 0; padding: 0; }
+  #results img { display: block; width: 100%; aspect-ratio: 692 / 1024; object-fit: cover;
+    margin-bottom: 8px; border-radius: 6px; background: var(--line); }
+  .name { font-weight: 600; overflow-wrap: anywhere; }
+  .credit { font-size: .875rem; color: var(--muted); overflow-wrap: anywhere; }
+  a { color: var(--accent); }
+  .view { display: block; color: inherit; text-decoration: none; }
+  .view:hover .name { text-decoration: underline; }
+  .view:hover img { outline: 2px solid var(--accent); }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  footer { margin-top: 48px; padding-bottom: 32px; font-size: .875rem; color: var(--muted); }
+</style>
+</head>
+<body>
+<main>
+  <h1>CRPG portrait search</h1>
+  <form id="form">
+    <div class="query">
+      <input type="search" name="q" required maxlength="300" autofocus aria-label="Describe a character"
+             placeholder="Describe a character, in any language">
+      <button>Search</button>
+    </div>
+    <div class="filters">
+      <fieldset aria-label="Setting">
+        <label><input type="radio" name="setting" value="" checked><span>Any setting</span></label>
+        <label><input type="radio" name="setting" value="fantasy"><span>Fantasy</span></label>
+        <label><input type="radio" name="setting" value="scifi"><span>Sci-fi</span></label>
+      </fieldset>
+      <fieldset aria-label="Style">
+        <label><input type="radio" name="style" value="" checked><span>Any style</span></label>
+        <label><input type="radio" name="style" value="painted"><span>Painted</span></label>
+        <label><input type="radio" name="style" value="anime"><span>Anime</span></label>
+      </fieldset>
+      <select name="game" aria-label="Game"></select>
+    </div>
+  </form>
+  <p id="status" role="status"></p>
+  <ul id="results"></ul>
+</main>
+<footer>Previews only. Portraits belong to their authors: follow the link under a portrait to get the original.</footer>
+<script>
+  const form = document.getElementById("form");
+  const status = document.getElementById("status");
+  const results = document.getElementById("results");
+  let games = [];
+  let lastRequest = 0;
+
+  function element(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text) node.textContent = text;
+    return node;
+  }
+
+  function fillGames() {
+    const setting = form.elements.setting.value;
+    const selected = form.elements.game.value;
+    const options = games.filter(game => !setting || game.setting === setting);
+    form.elements.game.replaceChildren(
+      new Option("Any game", ""),
+      ...options.map(game => new Option(`${game.name} (${game.portraits})`, game.name)),
+    );
+    form.elements.game.value = options.some(game => game.name === selected) ? selected : "";
+  }
+
+  function card(portrait) {
+    const item = element("li");
+    const image = element("img");
+    image.src = `/thumbnails/${portrait.id}.webp`;
+    image.alt = portrait.name ?? `Portrait from ${portrait.source_title}`;
+    image.loading = "lazy";
+    const view = element("a", "view");
+    view.href = `/portrait/${portrait.id}`;
+    view.append(image);
+    if (portrait.name) view.append(element("div", "name", portrait.name));
+    item.append(view);
+
+    const credit = element("div", "credit");
+    if (portrait.source_url) {
+      const link = element("a", "", portrait.source_title);
+      link.href = portrait.source_url;
+      link.target = "_blank";
+      link.rel = "noopener";
+      credit.append(link);
+    } else {
+      credit.append(portrait.source_title);
+    }
+    if (portrait.author) credit.append(` by ${portrait.author}`);
+    item.append(credit, element("div", "credit", portrait.game));
+    return item;
+  }
+
+  async function search() {
+    const params = new URLSearchParams([...new FormData(form)].filter(([, value]) => value.trim()));
+    if (!params.has("q")) return;
+    history.replaceState(null, "", `?${params}`);
+    const request = ++lastRequest;
+    status.textContent = "Searching…";
+    try {
+      const response = await fetch(`/api/search?${params}`);
+      if (!response.ok) throw new Error(response.status);
+      const portraits = await response.json();
+      if (request !== lastRequest) return;
+      results.replaceChildren(...portraits.map(card));
+      status.textContent = portraits.length ? `${portraits.length} matching portrait${portraits.length === 1 ? "" : "s"}` : "Nothing similar enough. Try other words or filters.";
+    } catch {
+      if (request === lastRequest) status.textContent = "Search failed. Check that the server is running and try again.";
+    }
+  }
+
+  form.addEventListener("submit", event => { event.preventDefault(); search(); });
+  for (const control of [form.elements.game, ...form.elements.style]) control.addEventListener("change", search);
+  for (const radio of form.elements.setting) radio.addEventListener("change", () => { fillGames(); search(); });
+
+  fetch("/api/games").then(response => response.json()).then(loaded => {
+    games = loaded;
+    const params = new URLSearchParams(location.search);
+    form.elements.q.value = params.get("q") ?? "";
+    form.elements.setting.value = params.get("setting") ?? "";
+    form.elements.style.value = params.get("style") ?? "";
+    fillGames();
+    form.elements.game.value = params.get("game") ?? "";
+    search();
+  });
+</script>
+</body>
+</html>

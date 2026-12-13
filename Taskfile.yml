@@ -1,0 +1,90 @@
+version: '3'
+
+dotenv: ['.env']
+
+vars:
+  MONGO_CONTAINER: crpg-portrait-search-test-mongo
+  MONGO_PORT: 27099
+
+tasks:
+  default:
+    desc: Show the available commands
+    cmds:
+      - task --list
+
+  setup:
+    desc: Install Python dependencies, and create sources.yaml from the example
+    cmds:
+      - uv sync
+      - task: sources
+
+  sources:
+    internal: true
+    status:
+      - test -f sources.yaml
+    cmds:
+      - cp sources.example.yaml sources.yaml
+
+  index:
+    desc: Build the search catalog from the packs in sources.yaml
+    cmds:
+      - uv run python -m portrait_search.build_catalog
+
+  web:
+    desc: Run the search site on http://127.0.0.1:8765 (PORT=... to change)
+    vars:
+      PORT: '{{.PORT | default "8765"}}'
+    cmds:
+      - uv run uvicorn --factory portrait_search.web.app:create_default_app --host 127.0.0.1 --port {{.PORT}} {{.CLI_ARGS}}
+
+  test:
+    desc: Run tests, except for those that need MongoDB
+    cmds:
+      - MONGODB_URI= uv run pytest {{.CLI_ARGS}}
+
+  test:all:
+    desc: Run all tests with a temporary MongoDB in Docker
+    cmds:
+      - docker run -d --rm --name {{.MONGO_CONTAINER}} -p 127.0.0.1:{{.MONGO_PORT}}:27017 mongo:6
+      - defer: docker stop {{.MONGO_CONTAINER}}
+      - MONGODB_URI=mongodb://127.0.0.1:{{.MONGO_PORT}} uv run pytest {{.CLI_ARGS}}
+
+  lint:
+    desc: Check code style and types
+    cmds:
+      - uv run ruff check .
+      - uv run ruff format --check .
+      - uv run mypy portrait_search tests
+
+  format:
+    desc: Fix code style
+    cmds:
+      - uv run ruff format .
+      - uv run ruff check --fix .
+
+  legacy:descriptions:
+    desc: "Old pipeline: describe portraits with OpenAI and store them in MongoDB"
+    cmds:
+      - uv run python -m portrait_search.generate_descriptions
+
+  legacy:embeddings:
+    desc: "Old pipeline: split descriptions and store their embeddings in Chroma"
+    cmds:
+      - uv run python -m portrait_search.generate_embeddings
+
+  legacy:experiments:
+    desc: "Old pipeline: compare splitters and embedders on the dataset from EXPERIMENT"
+    cmds:
+      - uv run python -m portrait_search.do_experiments
+
+  legacy:validate-datasets:
+    desc: "Old pipeline: check that portraits from the dataset exist on the disk"
+    cmds:
+      - uv run python -m portrait_search.validate_datasets
+
+  legacy:tf-atlas:
+    desc: "Old pipeline: create a MongoDB Atlas cluster (asks before applying)"
+    dir: infra/atlas
+    interactive: true
+    cmds:
+      - terraform apply

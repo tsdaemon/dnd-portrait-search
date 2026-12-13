@@ -22,12 +22,12 @@ repos:
   hooks:
   - id: mypy
     name: mypy
-    entry: poetry run mypy
+    entry: uv run mypy
     language: system
     types: [python]
   - id: validate-datasets
     name: validate-datasets
-    entry: make validate-datasets
+    entry: task legacy:validate-datasets
     language: system
     types: [yaml]
 - repo: https://github.com/jumanjihouse/pre-commit-hook-yamlfmt

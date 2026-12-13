@@ -1,0 +1,16 @@
+---
+# Portrait packs to index. Copy to sources.yaml and list the packs that are unpacked on your disk.
+# If the same portrait is in several packs, the first one in this list gets the credit.
+sources:
+  - id: kingmaker-92
+    title: Title of the mod
+    author: Name of the author
+    url: https://www.nexusmods.com/pathfinderkingmaker/mods/92
+    game: "Pathfinder: Kingmaker"
+    setting: fantasy  # fantasy or scifi
+    style: painted  # optional, painted or anime; guessed for every portrait if not set
+    path: .data/portraits/nexusmods-pathfinderkingmaker-92-974
+    # SHA-1 of placeholders and of portraits that were removed at the request of their authors
+    exclude: []
+    # SHA-1 of portraits from .data/catalog/rejected.json that are not AI-generated
+    not_ai: []
