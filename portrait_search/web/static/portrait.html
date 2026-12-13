@@ -30,10 +30,14 @@
     border: 1px solid var(--line); border-radius: 8px; }
   button { padding: 0 18px; font: inherit; font-weight: 600; border: 0; border-radius: 8px;
     background: var(--accent); color: var(--on-accent); cursor: pointer; }
+  .delete { margin-top: 6px; padding: 3px 10px; font-size: .875rem; font-weight: 400; color: inherit; background: none;
+    border: 1px solid var(--line); }
   button:disabled { opacity: .5; cursor: default; }
-  #animation { margin-top: 12px; }
-  #animation-status:not(:empty) { margin-top: 10px; }
-  video { display: block; width: 400px; max-width: 100%; border-radius: 6px; background: var(--line); }
+  #animations { margin-top: 36px; }
+  h2 { font-size: 1.15rem; margin: 0 0 14px; }
+  #videos { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 24px 20px; }
+  #animate + p { margin-top: 10px; }
+  video { display: block; width: 100%; border-radius: 6px; background: var(--line); }
   #smaller { display: flex; flex-wrap: wrap; gap: 20px; align-items: flex-start; margin-top: 24px; }
   #side { flex: 1 1 300px; min-width: 0; }
   figure { margin: 0; max-width: 100%; }
@@ -59,16 +63,14 @@
         <button>Animate</button>
         <label><input type="checkbox" name="loop" checked> Seamless loop, with less movement</label>
       </form>
-      <p id="animation-status" class="muted" role="status"></p>
-      <div id="animation" hidden>
-        <figure>
-          <video autoplay loop muted playsinline controls></video>
-          <figcaption>AI-generated animation</figcaption>
-        </figure>
-      </div>
+      <p class="muted"><span id="animation-status" role="status"></span> <a href="/animations">All animations</a></p>
       <div id="smaller"></div>
     </div>
   </div>
+  <section id="animations" hidden>
+    <h2>AI-generated animations</h2>
+    <div id="videos"></div>
+  </section>
 </main>
 <script>
   const id = location.pathname.split("/").pop();
@@ -94,33 +96,69 @@
     return node;
   }
 
-  const ANIMATION_STATUSES = {
-    none: "",
-    waiting: "Making the animation. It takes a few minutes, you can leave this page.",
-    ready: "",
-    failed: "The animation failed. Check that ComfyUI is running (task comfyui) and try again.",
-  };
+  const shownAnimations = new Set();
 
-  function showAnimation(status) {
-    byId("animation-status").textContent = ANIMATION_STATUSES[status];
-    byId("animate").querySelector("button").disabled = status === "waiting";
-    byId("animation").hidden = status !== "ready";
-    if (status === "ready") byId("animation").querySelector("video").src = `/animations/${id}?t=${Date.now()}`;
-    if (status === "waiting") setTimeout(checkAnimation, 3000);
+  function animationFigure(job) {
+    const video = document.createElement("video");
+    Object.assign(video, { autoplay: true, loop: true, muted: true, playsInline: true, controls: true });
+    video.src = `/animations/${job.id}`;
+    const caption = document.createElement("figcaption");
+    const kind = job.loop ? "seamless loop" : "free movement";
+    caption.textContent = `${job.request || "Movement chosen by tags"} (${kind}, ${new Date(job.created).toLocaleString()})`;
+    const node = document.createElement("figure");
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "delete";
+    button.textContent = "Delete";
+    button.addEventListener("click", async () => {
+      if (!confirm("Delete this animation forever?")) return;
+      const response = await fetch(`/api/animations/${job.id}`, { method: "DELETE" }).catch(() => null);
+      if (response?.ok || response?.status === 404) {
+        node.remove();
+        byId("animations").hidden = !byId("videos").children.length;
+      } else {
+        byId("animation-status").textContent = "Could not delete the animation.";
+      }
+    });
+    node.append(video, caption, button);
+    return node;
   }
 
-  async function checkAnimation() {
-    try {
-      const response = await fetch(`/api/portraits/${id}`);
-      showAnimation((await response.json()).animation);
-    } catch {
-      setTimeout(checkAnimation, 3000);
+  // Returns the number of animations that are not ready yet
+  function showAnimations(jobs) {
+    // Only add new ones, so that the others keep playing
+    for (const job of jobs.toReversed()) {
+      if (job.status !== "done" || shownAnimations.has(job.id)) continue;
+      shownAnimations.add(job.id);
+      byId("videos").prepend(animationFigure(job));
     }
+    byId("animations").hidden = !byId("videos").children.length;
+    const count = status => jobs.filter(job => job.status === status).length;
+    const parts = [["running", "in progress"], ["queued", "in the queue"], ["failed", "failed"]]
+      .filter(([status]) => count(status)).map(([status, text]) => `${count(status)} ${text}`);
+    byId("animation-status").textContent = parts.length ? `Animations: ${parts.join(", ")}.` : "";
+    return count("running") + count("queued");
+  }
+
+  let checking = false;
+  async function checkAnimations() {
+    if (checking) return;
+    checking = true;
+    let waiting = 1;
+    while (waiting) {
+      await new Promise(resolve => setTimeout(resolve, 3000));
+      try {
+        waiting = showAnimations((await (await fetch(`/api/portraits/${id}`)).json()).animations);
+      } catch {
+        byId("animation-status").textContent = "The site does not answer, trying again…";
+      }
+    }
+    checking = false;
   }
 
   byId("animate").addEventListener("submit", async event => {
     event.preventDefault();
-    const response = await fetch(`/api/portraits/${id}/animation`, {
+    const response = await fetch(`/api/portraits/${id}/animations`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -128,7 +166,8 @@
         loop: event.target.elements.loop.checked,
       }),
     }).catch(() => null);
-    showAnimation(response?.ok ? "waiting" : "failed");
+    byId("animation-status").textContent = response?.ok ? "Added to the queue." : "Could not add the animation.";
+    if (response?.ok) checkAnimations();
   });
 
   async function show() {
@@ -138,7 +177,8 @@
       return;
     }
     if (!response.ok) throw new Error(response.status);
-    const { portrait, sizes, animation } = await response.json();
+    const details = await response.json();
+    const { portrait, sizes } = details;
     const name = portrait.name ?? "Unnamed portrait";
     document.title = `${name} – CRPG portrait`;
     byId("name").textContent = name;
@@ -165,7 +205,7 @@
     for (const size of sizes) byId(size === "full" ? "full" : "smaller").append(figure(size, name));
     if (!sizes.length) byId("status").textContent = "The files of this portrait were moved or deleted from the pack folder.";
     byId("animate").hidden = !sizes.includes("full");
-    showAnimation(animation);
+    if (showAnimations(details.animations)) checkAnimations();
     byId("view").hidden = false;
   }
 

@@ -1,7 +1,10 @@
 import hashlib
 import json
+import os
+import re
+from collections import Counter
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePath
 
 import numpy as np
 from PIL import Image
@@ -21,6 +24,10 @@ THUMBNAIL_SIZE = (512, 768)
 # Packs reuse the same art with a different crop, mirroring or compression
 DUPLICATE_SIMILARITY = 0.97
 BATCH_SIZE = 64
+# A folder with more portraits is a category, not a character
+MAX_VARIANTS = 20
+# Names of folders like 0001, F01, AA-WI-MS-F120 or male (12)
+CODE = re.compile(r"^(\d+|[A-Z]{0,2}\d+|[A-Z0-9]{2}(-[A-Z0-9]+){2,}|(fe)?male ?\(\d+\))$")
 # Queries that have nothing in common with the catalog. Below the first value even the best portrait does not match,
 # below the second one the query fits all portraits equally, like random letters do.
 # Chosen for google/siglip2-base-patch16-384, check them again after changing the model
@@ -94,6 +101,7 @@ class CatalogIndex:
 class Candidate:
     id: str
     path: Path
+    name: str | None
     source: Source
     modified: float
     checked_by_human: bool
@@ -129,7 +137,7 @@ def build_index(
             portraits.append(
                 CatalogPortrait(
                     id=candidate.id,
-                    name=_get_name(candidate.path, candidate.source.path),
+                    name=candidate.name,
                     source_title=candidate.source.title,
                     source_url=candidate.source.url,
                     author=candidate.source.author,
@@ -164,7 +172,11 @@ def _find_portraits(sources: list[Source]) -> list[Candidate]:
     for source in sources:
         if not source.path.is_dir():
             raise ValueError(f"Folder of the source {source.id} does not exist: {source.path}")
-        for path in sorted(source.path.rglob(PORTRAIT_FILE_NAME)):
+        paths = sorted(source.path.rglob(PORTRAIT_FILE_NAME))
+        root = _get_root(paths, source.path) if paths else source.path
+        folders = [path.parent.relative_to(root) for path in paths]
+        portraits: Counter[PurePath] = Counter(parent for folder in folders for parent in (folder, *folder.parents))
+        for path, folder in zip(paths, folders):
             file_hash = hashlib.sha1(path.read_bytes()).hexdigest()
             modified = path.stat().st_mtime
             if file_hash in excluded:
@@ -173,11 +185,27 @@ def _find_portraits(sources: list[Source]) -> list[Candidate]:
                 # The oldest copy tells when the image was made
                 result[file_hash].modified = min(result[file_hash].modified, modified)
                 continue
-            result[file_hash] = Candidate(file_hash, path, source, modified, checked_by_human=file_hash in not_ai)
+            name = _get_name(folder, portraits)
+            checked_by_human = file_hash in not_ai
+            result[file_hash] = Candidate(file_hash, path, name, source, modified, checked_by_human)
     return list(result.values())
 
 
-def _get_name(path: Path, source: Path) -> str | None:
-    """Top folder is usually a character name, but some packs only have numbers or repeat the name of the pack."""
-    folders = [folder for folder in path.relative_to(source).parts[:-1] if folder != source.name]
-    return folders[0] if folders and not folders[0].isdigit() else None
+def _get_name(folder: PurePath, portraits: Counter[PurePath]) -> str | None:
+    """
+    Top folder is usually a character name, and folders inside are variants. But folders with many portraits are
+    categories, and numbers and short codes are not names.
+    """
+    if not folder.parts or CODE.match(folder.name):
+        return None
+    level = 1
+    while level < len(folder.parts) and portraits[PurePath(*folder.parts[:level])] > MAX_VARIANTS:
+        level += 1
+    name = re.sub(r"\s*\d+$", "", folder.parts[level - 1])
+    return name or None
+
+
+def _get_root(paths: list[Path], source: Path) -> Path:
+    """Returns the folder that has all the portraits, archives often have one or several folders around them."""
+    root = Path(os.path.commonpath([path.parent.parent for path in paths]))
+    return root if root.is_relative_to(source) else source

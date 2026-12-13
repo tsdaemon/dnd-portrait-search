@@ -49,10 +49,21 @@ tasks:
     cmds:
       - uv run uvicorn --factory portrait_search.web.app:create_default_app --host 127.0.0.1 --port {{.PORT}} {{.CLI_ARGS}}
 
-  comfyui:
-    desc: Run ComfyUI with Wan 2.2, the site needs it to animate portraits
+  animator:
+    desc: Build and start the container that animates portraits, it starts again with Docker
     cmds:
-      - scripts/comfyui-server.sh
+      - mkdir -p .data/animations
+      - docker compose up -d --build animator
+
+  animator:logs:
+    desc: Follow the log of the animator
+    cmds:
+      - docker compose logs -f animator
+
+  animator:stop:
+    desc: Stop the animator
+    cmds:
+      - docker compose stop animator
 
   test:
     desc: Run tests, except for those that need MongoDB

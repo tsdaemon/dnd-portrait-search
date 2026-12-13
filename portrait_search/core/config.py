@@ -38,12 +38,13 @@ class Config(BaseSettings):
     # Any server with an OpenAI-compatible API and a vision model, scripts/with-llama-server.sh runs one
     tagger_url: str = Field(default="http://127.0.0.1:8766", alias="TAGGER_URL")
 
-    # ComfyUI with Wan 2.2, scripts/comfyui-server.sh runs it
-    comfyui_url: str = Field(default="http://127.0.0.1:8189", alias="COMFYUI_URL")
-
     # Settings without a default are only needed by some of the commands, so they may stay empty
     model_config = SettingsConfigDict(str_strip_whitespace=True, validate_default=False)
 
     @property
     def catalog_folder(self) -> Path:
         return self.local_data_folder / "catalog"
+
+    @property
+    def animations_folder(self) -> Path:
+        return self.local_data_folder / "animations"

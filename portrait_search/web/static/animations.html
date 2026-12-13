@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Animations – CRPG portraits</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: light-dark(#f2f3f1, #16191b);
+    --surface: light-dark(#ffffff, #202528);
+    --text: light-dark(#1b2022, #e6e9e7);
+    --muted: light-dark(#5b6569, #9aa5a8);
+    --line: light-dark(#d3d8d6, #343b3f);
+    --accent: light-dark(#0f6b62, #62c9bb);
+    --danger: light-dark(#a3261c, #f0958c);
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.45 system-ui, sans-serif; }
+  main { max-width: 1240px; margin: 0 auto; padding: 20px; }
+  a { color: var(--accent); }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  h1 { font-size: 1.25rem; margin: 18px 0 6px; }
+  h2 { font-size: 1.05rem; margin: 28px 0 12px; }
+  .muted { color: var(--muted); margin: 0; }
+  .warning { color: var(--danger); margin: 8px 0 0; }
+  ul { list-style: none; margin: 0; padding: 0; }
+  #queue { display: grid; gap: 8px; }
+  .job { display: grid; grid-template-columns: 52px 1fr auto; gap: 14px; align-items: center; padding: 10px 14px 10px 10px;
+    background: var(--surface); border: 1px solid var(--line); border-radius: 8px; }
+  .job img { display: block; width: 52px; aspect-ratio: 692 / 1024; object-fit: cover; border-radius: 4px; background: var(--line); }
+  .name { font-weight: 600; }
+  .job p { margin: 0; font-size: .9rem; overflow-wrap: anywhere; }
+  .error { color: var(--danger); }
+  .actions { display: flex; flex-wrap: wrap; gap: 6px; justify-content: end; }
+  progress { width: 100%; max-width: 320px; height: 8px; accent-color: var(--accent); }
+  button { padding: 4px 12px; font: inherit; font-size: .9rem; color: inherit; background: none; cursor: pointer;
+    border: 1px solid var(--line); border-radius: 8px; }
+  button:hover { border-color: var(--accent); }
+  #done { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 24px 18px; }
+  video { display: block; width: 100%; aspect-ratio: 692 / 1024; object-fit: cover; border-radius: 6px;
+    background: var(--line); margin-bottom: 8px; }
+  #done p { margin: 2px 0 6px; font-size: .875rem; color: var(--muted); overflow-wrap: anywhere; }
+</style>
+</head>
+<body>
+<main>
+  <a href="/">Back to search</a>
+  <h1>AI-generated animations</h1>
+  <p class="muted" id="summary" role="status"></p>
+  <p class="warning" id="worker" hidden>The animator is not running, so the queue is waiting. Start it with "task animator".</p>
+  <section id="queue-section" hidden><h2>Queue</h2><ul id="queue"></ul></section>
+  <section id="done-section" hidden><h2>Ready</h2><ul id="done"></ul></section>
+</main>
+<script>
+  const byId = name => document.getElementById(name);
+  const done = new Map();
+  const STATUSES = { queued: "In the queue", running: "In progress", failed: "Failed" };
+
+  function element(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text) node.textContent = text;
+    return node;
+  }
+
+  const seconds = (from, to) => Math.max(0, Math.round((new Date(to) - new Date(from)) / 1000));
+  const duration = value => value < 60 ? `${value} s` : `${Math.floor(value / 60)} min ${value % 60} s`;
+  const getName = portrait => portrait ? portrait.name ?? "Unnamed portrait" : "Portrait is not in the catalog";
+  const getRequest = job => `${job.request || "Movement chosen by tags"} (${job.loop ? "seamless loop" : "free movement"})`;
+
+  function nameLink(job, portrait) {
+    const link = element("a", "name", getName(portrait));
+    if (portrait) link.href = `/portrait/${job.portrait_id}`;
+    return link;
+  }
+
+  function action(text, job, method, path, question) {
+    const button = element("button", "", text);
+    button.addEventListener("click", async () => {
+      if (question && !confirm(question)) return;
+      button.disabled = true;
+      await fetch(`/api/animations/${job.id}${path}`, { method }).catch(() => null);
+      update();
+    });
+    return button;
+  }
+
+  function queueItem({ job, portrait }, usual) {
+    const item = element("li", "job");
+    const image = element("img");
+    image.alt = "";
+    if (portrait) image.src = `/thumbnails/${job.portrait_id}.webp`;
+    const text = element("div");
+    let status = STATUSES[job.status];
+    if (job.status === "running") {
+      const elapsed = seconds(job.started, Date.now());
+      status += `, ${duration(elapsed)}${usual ? ` of about ${duration(Math.round(usual))}` : ""}`;
+    } else {
+      status += `, added ${new Date(job.created).toLocaleString()}`;
+    }
+    text.append(nameLink(job, portrait), element("p", "", getRequest(job)), element("p", "muted", status));
+    if (job.status === "running" && usual) {
+      const bar = element("progress");
+      bar.max = usual;
+      bar.value = Math.min(seconds(job.started, Date.now()), usual * 0.97);
+      text.append(bar);
+    }
+    if (job.error) text.append(element("p", "error", job.error));
+    const actions = element("div", "actions");
+    if (job.status === "failed") actions.append(action("Retry", job, "POST", "/retry"));
+    if (job.status === "queued") actions.append(action("Cancel", job, "DELETE", ""));
+    if (job.status === "failed") actions.append(action("Delete", job, "DELETE", ""));
+    item.append(image, text, actions);
+    return item;
+  }
+
+  function doneItem({ job, portrait }) {
+    const item = element("li");
+    const video = element("video");
+    Object.assign(video, { loop: true, muted: true, playsInline: true, preload: "metadata" });
+    video.src = `/animations/${job.id}`;
+    // Only play what is on the screen, there may be hundreds of videos
+    visibility.observe(video);
+    const details = job.started ? `${duration(seconds(job.started, job.finished))}, seed ${job.seed}` : `seed ${job.seed}`;
+    item.append(
+      video, nameLink(job, portrait),
+      element("p", "", getRequest(job)),
+      element("p", "", `${new Date(job.finished ?? job.created).toLocaleString()}, ${details}`),
+      action("Delete", job, "DELETE", "", "Delete this animation forever?"),
+    );
+    return item;
+  }
+
+  const visibility = new IntersectionObserver(entries => {
+    for (const { target, isIntersecting } of entries) isIntersecting ? target.play().catch(() => {}) : target.pause();
+  });
+
+  function show({ jobs, is_worker_alive: isWorkerAlive, usual_seconds: usual }) {
+    const waiting = jobs.filter(({ job }) => job.status !== "done");
+    // The running one is first, then the queue in its order, then failed ones
+    const order = { running: 0, queued: 1, failed: 2 };
+    waiting.sort((a, b) => order[a.job.status] - order[b.job.status] || a.job.created.localeCompare(b.job.created));
+    byId("queue").replaceChildren(...waiting.map(item => queueItem(item, usual)));
+    byId("queue-section").hidden = !waiting.length;
+
+    const ready = jobs.filter(({ job }) => job.status === "done");
+    const ids = new Set(ready.map(({ job }) => job.id));
+    for (const [id, item] of done) {
+      if (!ids.has(id)) { item.remove(); done.delete(id); }
+    }
+    // Only add new ones, so that the others keep playing
+    for (const item of ready.toReversed()) {
+      if (done.has(item.job.id)) continue;
+      const node = doneItem(item);
+      done.set(item.job.id, node);
+      byId("done").prepend(node);
+    }
+    byId("done-section").hidden = !ready.length;
+
+    const left = waiting.filter(({ job }) => job.status !== "failed").length;
+    byId("worker").hidden = isWorkerAlive || !left;
+    let summary = `Ready: ${ready.length}, waiting: ${left}`;
+    if (left && usual) summary += `, about ${duration(Math.round(left * usual))} left`;
+    byId("summary").textContent = summary;
+  }
+
+  async function update() {
+    try {
+      const response = await fetch("/api/animations");
+      if (!response.ok) throw new Error(response.status);
+      show(await response.json());
+    } catch {
+      byId("summary").textContent = "The site does not answer, trying again…";
+    }
+  }
+
+  update();
+  setInterval(() => { if (!document.hidden) update(); }, 2000);
+</script>
+</body>
+</html>

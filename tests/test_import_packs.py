@@ -7,7 +7,7 @@ import py7zr
 import pytest
 
 from portrait_search.catalog.entities import Setting, load_sources
-from portrait_search.import_packs import import_packs
+from portrait_search.import_packs import get_source, import_packs
 
 NAME = "Sword and Sorcery - A Pack-1037-1-2-1700000000"
 
@@ -70,3 +70,17 @@ def test_archive_without_portraits(tmp_path: Path, packs: Path, sources_path: Pa
         archive.writestr("readme.txt", "hello")
     import_packs(tmp_path / "packs", sources_path)
     assert len(load_sources(sources_path)) == 1
+
+
+@pytest.mark.parametrize(
+    "name, title, mod",
+    [
+        ("Garion's Portrait Pack - Final Version-92-1-1-1631727502", "Garion's Portrait Pack - Final Version", "92"),
+        ("72 Male Teifling Portraits-118-2-1632150961", "72 Male Teifling Portraits", "118"),
+        ("NPC Portrayed - Complete 415 5.0 2026-08-23T20-35Z 6MHJqZv8f", "NPC Portrayed - Complete", "415"),
+    ],
+)
+def test_names_of_nexus_archives(name: str, title: str, mod: str) -> None:
+    source = get_source(Path(f"/packs/pathfinderwrathoftherighteous/{name}.zip"))
+    assert source["title"] == title
+    assert source["url"] == f"https://www.nexusmods.com/pathfinderwrathoftherighteous/mods/{mod}"

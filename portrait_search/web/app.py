@@ -7,8 +7,8 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from portrait_search.animation.comfy import ComfyAnimator, get_prompt
-from portrait_search.animation.jobs import AnimationJobs, AnimationStatus
+from portrait_search.animation.comfy import get_prompt
+from portrait_search.animation.jobs import AnimationJob, AnimationJobs, JobStatus
 from portrait_search.catalog.encoder import Encoder, SiglipEncoder
 from portrait_search.catalog.entities import CatalogPortrait, Setting, Style
 from portrait_search.catalog.index import CatalogIndex
@@ -30,7 +30,8 @@ SIZE_FILE_NAMES = {Size.FULL: "Fulllength.png", Size.MEDIUM: "Medium.png", Size.
 class PortraitDetails(BaseModel):
     portrait: CatalogPortrait
     sizes: list[Size]
-    animation: AnimationStatus
+    # Finished animations and jobs, the newest first
+    animations: list[AnimationJob]
 
 
 class AnimationRequest(BaseModel):
@@ -38,6 +39,18 @@ class AnimationRequest(BaseModel):
     prompt: str = Field(default="", max_length=1000)
     # A loop ends with the same picture, so there is less movement in it
     loop: bool = True
+
+
+class JobWithPortrait(BaseModel):
+    job: AnimationJob
+    # Empty if the portrait is not in the catalog anymore
+    portrait: CatalogPortrait | None
+
+
+class Queue(BaseModel):
+    jobs: list[JobWithPortrait]
+    is_worker_alive: bool
+    usual_seconds: float | None
 
 
 class Game(BaseModel):
@@ -78,23 +91,55 @@ def create_app(index: CatalogIndex, encoder: Encoder, animations: AnimationJobs,
             raise HTTPException(404, "Portrait not found")
         sizes = [size for size in Size if get_original(portrait_id, size).is_file()]
         return PortraitDetails(
-            portrait=portraits[portrait_id], sizes=sizes, animation=animations.get_status(portrait_id)
+            portrait=portraits[portrait_id],
+            sizes=sizes,
+            animations=animations.get_all(portrait_id),
         )
 
-    @app.post("/api/portraits/{portrait_id}/animation", status_code=202)
-    def animate(portrait_id: str, request: AnimationRequest) -> None:
+    @app.post("/api/portraits/{portrait_id}/animations", status_code=202)
+    def animate(portrait_id: str, request: AnimationRequest) -> AnimationJob:
         if portrait_id not in portraits or not get_original(portrait_id, Size.FULL).is_file():
             raise HTTPException(404, "Portrait not found")
-        prompt = request.prompt.strip() or get_prompt(portraits[portrait_id])
-        original = get_original(portrait_id, Size.FULL)
-        animations.start(portrait_id, original, prompt, seed=random.randrange(2**32), loop=request.loop)
+        text = request.prompt.strip()
+        return animations.add(
+            portrait_id,
+            original=get_original(portrait_id, Size.FULL),
+            request=text,
+            prompt=text or get_prompt(portraits[portrait_id]),
+            loop=request.loop,
+            seed=random.randrange(2**32),
+        )
 
-    @app.get("/animations/{portrait_id}")
-    def animation(portrait_id: str) -> FileResponse:
-        if portrait_id not in portraits or not animations.get_path(portrait_id).is_file():
+    @app.get("/api/animations")
+    def queue() -> Queue:
+        return Queue(
+            jobs=[JobWithPortrait(job=job, portrait=portraits.get(job.portrait_id)) for job in animations.get_all()],
+            is_worker_alive=animations.is_worker_alive(),
+            usual_seconds=animations.get_usual_seconds(),
+        )
+
+    @app.post("/api/animations/{job_id}/retry", status_code=202)
+    def retry(job_id: str) -> None:
+        if not animations.retry(job_id):
+            raise HTTPException(409, "Only failed animations can be retried")
+
+    @app.delete("/api/animations/{job_id}", status_code=204)
+    def delete_animation(job_id: str) -> None:
+        if not animations.get(job_id):
             raise HTTPException(404, "Animation not found")
-        # The file changes when the portrait is animated again
-        return FileResponse(animations.get_path(portrait_id), headers={"Cache-Control": "no-cache"})
+        if not animations.delete(job_id):
+            raise HTTPException(409, "The animation is being made")
+
+    @app.get("/animations/{job_id}")
+    def animation(job_id: str) -> FileResponse:
+        job = animations.get(job_id)
+        if not job or job.status != JobStatus.DONE or not animations.get_video(job.id).is_file():
+            raise HTTPException(404, "Animation not found")
+        return FileResponse(animations.get_video(job.id))
+
+    @app.get("/animations")
+    def animations_page() -> FileResponse:
+        return FileResponse(STATIC_FOLDER / "animations.html")
 
     @app.get("/originals/{portrait_id}/{size}")
     def original(portrait_id: str, size: Size) -> FileResponse:
@@ -118,5 +163,5 @@ def create_default_app() -> FastAPI:
     config = Config()
     index = CatalogIndex.load(config.catalog_folder)
     # Vectors are only comparable when they come from the same model
-    animations = AnimationJobs(ComfyAnimator(config.comfyui_url), config.local_data_folder / "animations")
+    animations = AnimationJobs(config.animations_folder)
     return create_app(index, SiglipEncoder(index.encoder_name), animations, config.catalog_folder / "thumbnails")

@@ -6,7 +6,7 @@ sources:
     title: Title of the mod
     author: Name of the author
     url: https://www.nexusmods.com/pathfinderkingmaker/mods/92
-    game: "Pathfinder: Kingmaker"
+    game: Pathfinder
     setting: fantasy  # fantasy or scifi
     style: painted  # optional, painted or anime; guessed for every portrait if not set
     path: .data/portraits/nexusmods-pathfinderkingmaker-92-974

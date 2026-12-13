@@ -1,4 +1,3 @@
-import time
 from pathlib import Path
 
 import numpy as np
@@ -6,7 +5,6 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from portrait_search.animation.comfy import AnimationError, ComfyAnimator
 from portrait_search.animation.jobs import AnimationJobs
 from portrait_search.catalog.entities import CatalogPortrait, Setting, Style
 from portrait_search.catalog.index import CatalogIndex
@@ -28,18 +26,13 @@ def portrait(id: str, game: str, setting: Setting, style: Style, tags: list[str]
     )
 
 
-class FakeAnimator(ComfyAnimator):
-    def __init__(self) -> None:
-        self.prompts: list[str] = []
-
-    def animate(self, image: Image.Image, prompt: str, seed: int = 0, loop: bool = True) -> bytes:
-        if prompt == "fail":
-            raise AnimationError("No ComfyUI")
-        return f"{prompt}, loop={loop}".encode()
+@pytest.fixture
+def jobs(tmp_path: Path) -> AnimationJobs:
+    return AnimationJobs(tmp_path / "animations")
 
 
 @pytest.fixture
-def client(tmp_path: Path) -> TestClient:
+def client(tmp_path: Path, jobs: AnimationJobs) -> TestClient:
     portraits = [
         portrait("a", "Kingmaker", Setting.FANTASY, Style.ANIME, ["archer"]),
         portrait("b", "Rogue Trader", Setting.SCIFI, Style.PAINTED, ["tech"]),
@@ -51,8 +44,7 @@ def client(tmp_path: Path) -> TestClient:
     (pack / "id").write_bytes(b"not a portrait")
     vectors = np.array([[1, 0, 0], [0, 1, 0]], dtype=np.float32)
     index = CatalogIndex("color", portraits, vectors, originals={"a": pack, "b": tmp_path / "deleted"})
-    animations = AnimationJobs(FakeAnimator(), tmp_path / "animations")
-    return TestClient(create_app(index, ColorEncoder(), animations, tmp_path))
+    return TestClient(create_app(index, ColorEncoder(), jobs, tmp_path))
 
 
 def test_search(client: TestClient) -> None:
@@ -91,30 +83,40 @@ def test_portrait_page_with_available_sizes(client: TestClient) -> None:
     assert client.get("/api/portraits/unknown").status_code == 404
 
 
-def wait_for_animation(client: TestClient, portrait_id: str) -> str:
-    for _ in range(100):
-        status = client.get(f"/api/portraits/{portrait_id}").json()["animation"]
-        if status != "waiting":
-            return status
-        time.sleep(0.02)
-    raise TimeoutError()
+def test_animations(client: TestClient, jobs: AnimationJobs) -> None:
+    # WHEN two animations are requested, with and without a prompt
+    for request in ({"prompt": "the cloak moves", "loop": False}, {}):
+        assert client.post("/api/portraits/a/animations", json=request).status_code == 202
+    with_prompt, without_prompt = reversed(client.get("/api/portraits/a").json()["animations"])
+    assert (with_prompt["prompt"], with_prompt["loop"], with_prompt["status"]) == ("the cloak moves", False, "queued")
+    assert without_prompt["request"] == "" and "breathes" in without_prompt["prompt"]
+    assert with_prompt["seed"] != without_prompt["seed"]
+    assert client.get(f"/animations/{with_prompt['id']}").status_code == 404
 
+    # WHEN the worker makes the first one, and can not make the second one
+    for _ in range(2):
+        job = jobs.claim()
+        assert job
+        jobs.finish(job.id, b"video") if job.request else jobs.fail(job.id, "Out of memory")
+    queue = client.get("/api/animations").json()
+    assert [(j["job"]["status"], j["job"]["error"]) for j in queue["jobs"]] == [
+        ("failed", "Out of memory"),
+        ("done", None),
+    ]
+    assert queue["jobs"][0]["portrait"]["id"] == "a"
+    assert client.get(f"/animations/{with_prompt['id']}").content == b"video"
 
-def test_animation(client: TestClient) -> None:
-    assert client.get("/api/portraits/a").json()["animation"] == "none"
-    assert client.get("/animations/a").status_code == 404
+    # THEN the failed one can be retried, and not the finished one
+    assert client.post(f"/api/animations/{without_prompt['id']}/retry").status_code == 202
+    assert client.post(f"/api/animations/{with_prompt['id']}/retry").status_code == 409
 
-    assert (
-        client.post("/api/portraits/a/animation", json={"prompt": "the cloak moves", "loop": False}).status_code == 202
-    )
-    assert wait_for_animation(client, "a") == "ready"
-    assert client.get("/animations/a").content == b"the cloak moves, loop=False"
-    # THEN without a prompt it is made for the portrait
-    client.post("/api/portraits/a/animation", json={})
-    assert wait_for_animation(client, "a") == "ready"
-    assert b"breathes" in client.get("/animations/a").content
+    # THEN a running one can not be deleted, the others can
+    assert jobs.claim()
+    assert client.delete(f"/api/animations/{without_prompt['id']}").status_code == 409
+    assert client.delete(f"/api/animations/{with_prompt['id']}").status_code == 204
+    assert client.delete(f"/api/animations/{with_prompt['id']}").status_code == 404
+    assert client.get(f"/animations/{with_prompt['id']}").status_code == 404
 
-    client.post("/api/portraits/a/animation", json={"prompt": "fail"})
-    assert wait_for_animation(client, "a") == "failed"
     # THEN a portrait without the original can not be animated
-    assert client.post("/api/portraits/b/animation", json={}).status_code == 404
+    assert client.post("/api/portraits/b/animations", json={}).status_code == 404
+    assert "animations" in client.get("/animations").text

@@ -14,15 +14,19 @@ import yaml
 from portrait_search.catalog.entities import Setting, load_sources
 from portrait_search.core.config import Config
 
-# Folders of games are named like in links of Nexus Mods
+# Folders of games are named like in links of Nexus Mods. Portraits fit both Pathfinder games, so it is one game here
 GAMES = {
-    "pathfinderkingmaker": ("Pathfinder: Kingmaker", Setting.FANTASY),
-    "pathfinderwrathoftherighteous": ("Pathfinder: Wrath of the Righteous", Setting.FANTASY),
+    "pathfinderkingmaker": ("Pathfinder", Setting.FANTASY),
+    "pathfinderwrathoftherighteous": ("Pathfinder", Setting.FANTASY),
     "warhammer40kroguetrader": ("Warhammer 40,000: Rogue Trader", Setting.SCIFI),
 }
+ZIP_UTF8_FLAG = 0x800
 PORTRAIT_FILES = {"fulllength.png": "Fulllength.png", "medium.png": "Medium.png", "small.png": "Small.png"}
 # Title, id of the mod, version, and the time of the upload
-NEXUS_NAME = re.compile(r"^(?P<title>.+?)-(?P<mod>\d+)-(?P<version>.+)-(?P<uploaded>\d{9,})(?: ?\(\d+\))?$")
+NEXUS_NAMES = [
+    re.compile(r"^(?P<title>.+?)-(?P<mod>\d+)-(?P<version>.+)-(?P<uploaded>\d{9,})(?: ?\(\d+\))?$"),
+    re.compile(r"^(?P<title>.+?) (?P<mod>\d+) (?P<version>\S+) (?P<uploaded>\d{4}-\d\d-\d\dT\d\d-\d\dZ) \w+$"),
+]
 
 
 def import_packs(folder: Path, sources_path: Path) -> None:
@@ -51,7 +55,7 @@ def import_packs(folder: Path, sources_path: Path) -> None:
 def get_source(archive: Path) -> dict[str, str]:
     domain = archive.parent.name
     game, setting = GAMES[domain]
-    match = NEXUS_NAME.match(archive.stem)
+    match = next((match for name in NEXUS_NAMES if (match := name.match(archive.stem))), None)
     title = match["title"] if match else archive.stem
     slug = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")
     source = {"id": f"{domain}-{match['mod']}-{slug}" if match else f"{domain}-{slug}", "title": title}
@@ -104,8 +108,20 @@ def _unpack_members(archive: zipfile.ZipFile | rarfile.RarFile, folder: Path) ->
                 shutil.copyfileobj(source, file)
             modified = time.mktime((*member.date_time, 0, 0, -1))
             os.utime(path, (modified, modified))
-            result.append((path, member.filename))
+            result.append((path, get_member_name(member)))
     return result
+
+
+def get_member_name(member: zipfile.ZipInfo | rarfile.RarInfo) -> str:
+    name = str(member.filename)
+    # Old archives do not tell the encoding of names, Python reads them as CP437. Chinese Windows uses GBK
+    if isinstance(member, zipfile.ZipInfo) and not member.flag_bits & ZIP_UTF8_FLAG and not name.isascii():
+        for encoding in ("utf-8", "gbk"):
+            try:
+                return name.encode("cp437").decode(encoding)
+            except UnicodeError:
+                continue
+    return name
 
 
 def unpack_7z(archive: Path, folder: Path) -> list[tuple[Path, str]]:

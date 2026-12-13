@@ -1,9 +1,10 @@
 import hashlib
 import json
 import os
+from collections import Counter
 from collections.abc import Callable
 from datetime import datetime
-from pathlib import Path
+from pathlib import Path, PurePath
 
 import numpy as np
 import pytest
@@ -12,7 +13,7 @@ from PIL import Image, PngImagePlugin
 from portrait_search.catalog.ai_filter import AIDetector
 from portrait_search.catalog.encoder import Encoder
 from portrait_search.catalog.entities import CatalogPortrait, Setting, Source, Style
-from portrait_search.catalog.index import THUMBNAIL_SIZE, CatalogIndex, build_index, save_annotations
+from portrait_search.catalog.index import THUMBNAIL_SIZE, CatalogIndex, _get_name, build_index, save_annotations
 from portrait_search.catalog.style import StyleClassifier
 from portrait_search.catalog.tagger import Annotation
 
@@ -220,3 +221,22 @@ def test_annotations_stay_after_the_index_is_built_again(
     portrait = CatalogIndex.load(tmp_path / "index").portraits[0]
     assert portrait.description == "A barbarian"
     assert portrait.tags == {"role": ["barbarian"], "color": ["red"]}
+
+
+@pytest.mark.parametrize(
+    "folder, expected",
+    [
+        ("Amiri", "Amiri"),
+        ("Svetlana Leveton/Alt 02", "Svetlana Leveton"),
+        ("0001", None),
+        ("F01", None),
+        ("male/male (338)", None),
+        ("Humans/0080", None),
+        ("Aasimar/Wings/AA-WI-MS-F120", None),
+        ("", None),
+        ("People (DnD&PF)/Drizzt Do'Urden1", "Drizzt Do'Urden"),
+    ],
+)
+def test_get_name(folder: str, expected: str | None) -> None:
+    portraits = Counter({PurePath("People (DnD&PF)"): 100, PurePath("Svetlana Leveton"): 3})
+    assert _get_name(PurePath(folder), portraits) == expected

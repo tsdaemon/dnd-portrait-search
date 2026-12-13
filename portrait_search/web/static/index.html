@@ -18,7 +18,8 @@
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.45 system-ui, sans-serif; }
   main, footer { max-width: 1240px; margin: 0 auto; padding: 0 20px; }
-  h1 { font-size: 1.25rem; margin: 28px 0 14px; }
+  header { display: flex; justify-content: space-between; align-items: baseline; margin: 28px 0 14px; }
+  h1 { font-size: 1.25rem; margin: 0; }
   form { display: grid; gap: 12px; }
   .query { display: flex; gap: 8px; }
   input[type=search] {
@@ -67,7 +68,7 @@
 </head>
 <body>
 <main>
-  <h1>CRPG portrait search</h1>
+  <header><h1>CRPG portrait search</h1><a href="/animations">Animations</a></header>
   <form id="form">
     <div class="query">
       <input type="search" name="q" maxlength="300" autofocus aria-label="Describe a character"

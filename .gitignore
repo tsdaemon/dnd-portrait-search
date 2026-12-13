@@ -1,6 +1,7 @@
 .data/
 .env
 sources.yaml
+docker-compose.override.yml
 .vscode/
 prof/
 
