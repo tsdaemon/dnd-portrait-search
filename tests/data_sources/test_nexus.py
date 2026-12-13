@@ -60,6 +60,17 @@ def expected_portraits(temp_folder_path: Path) -> list[Portrait]:
     root_folder = temp_folder_path / "nexusmods-pathfinderkingmaker-9-1"
     return [
         Portrait(
+            fulllength_path=Path(root_folder / "another race/MX-IN-TL-F201/Fulllength.png"),
+            medium_path=Path(root_folder / "another race/MX-IN-TL-F201/Medium.png"),
+            small_path=Path(root_folder / "another race/MX-IN-TL-F201/Small.png"),
+            base_path=temp_folder_path,
+            tags=[
+                "another race",
+                "MX-IN-TL-F201",
+            ],
+            url="https://www.nexusmods.com/pathfinderkingmaker/mods/9",
+        ),
+        Portrait(
             fulllength_path=Path(root_folder / "some race/some type/AA-WI-MS-F107/Fulllength.png"),
             medium_path=Path(root_folder / "some race/some type/AA-WI-MS-F107/Medium.png"),
             small_path=Path(root_folder / "some race/some type/AA-WI-MS-F107/Small.png"),
@@ -80,17 +91,6 @@ def expected_portraits(temp_folder_path: Path) -> list[Portrait]:
                 "some race",
                 "some type",
                 "AA-WI-MS-F107 copy",
-            ],
-            url="https://www.nexusmods.com/pathfinderkingmaker/mods/9",
-        ),
-        Portrait(
-            fulllength_path=Path(root_folder / "another race/MX-IN-TL-F201/Fulllength.png"),
-            medium_path=Path(root_folder / "another race/MX-IN-TL-F201/Medium.png"),
-            small_path=Path(root_folder / "another race/MX-IN-TL-F201/Small.png"),
-            base_path=temp_folder_path,
-            tags=[
-                "another race",
-                "MX-IN-TL-F201",
             ],
             url="https://www.nexusmods.com/pathfinderkingmaker/mods/9",
         ),

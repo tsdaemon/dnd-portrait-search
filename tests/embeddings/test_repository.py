@@ -100,6 +100,8 @@ class TestChromaEmbeddingRepository:
 
         # THEN the first one is spaghetti
         assert embedding_similarities[0].embedded_text == "spaghetti"
+        # THEN similarity is higher for the closer one, retrievers sort by it in descending order
+        assert embedding_similarities[0].similarity > embedding_similarities[1].similarity
 
 
 class TestMongoEmbeddingRepository:

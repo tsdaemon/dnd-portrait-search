@@ -77,7 +77,8 @@ class NexusDataSource(BaseDataSource):
 
     def _parse_result(self, extract_path: Path) -> list[Portrait]:
         result = []
-        for root, _, files in os.walk(extract_path):
+        # os.walk order depends on the filesystem, sort to keep results deterministic
+        for root, _, files in sorted(os.walk(extract_path)):
             # Check if all three portrait files exist
             if not set(files).issuperset({"Fulllength.png", "Medium.png", "Small.png"}):
                 continue
