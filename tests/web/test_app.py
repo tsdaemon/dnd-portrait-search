@@ -1,9 +1,13 @@
+import time
 from pathlib import Path
 
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
+from PIL import Image
 
+from portrait_search.animation.comfy import AnimationError, ComfyAnimator
+from portrait_search.animation.jobs import AnimationJobs
 from portrait_search.catalog.entities import CatalogPortrait, Setting, Style
 from portrait_search.catalog.index import CatalogIndex
 from portrait_search.web.app import create_app
@@ -24,6 +28,16 @@ def portrait(id: str, game: str, setting: Setting, style: Style, tags: list[str]
     )
 
 
+class FakeAnimator(ComfyAnimator):
+    def __init__(self) -> None:
+        self.prompts: list[str] = []
+
+    def animate(self, image: Image.Image, prompt: str, seed: int = 0, loop: bool = True) -> bytes:
+        if prompt == "fail":
+            raise AnimationError("No ComfyUI")
+        return f"{prompt}, loop={loop}".encode()
+
+
 @pytest.fixture
 def client(tmp_path: Path) -> TestClient:
     portraits = [
@@ -32,12 +46,13 @@ def client(tmp_path: Path) -> TestClient:
     ]
     pack = tmp_path / "pack"
     pack.mkdir()
-    (pack / "Fulllength.png").write_bytes(b"full")
+    Image.new("RGB", (692, 1024)).save(pack / "Fulllength.png")
     (pack / "Small.png").write_bytes(b"small")
     (pack / "id").write_bytes(b"not a portrait")
     vectors = np.array([[1, 0, 0], [0, 1, 0]], dtype=np.float32)
     index = CatalogIndex("color", portraits, vectors, originals={"a": pack, "b": tmp_path / "deleted"})
-    return TestClient(create_app(index, ColorEncoder(), tmp_path))
+    animations = AnimationJobs(FakeAnimator(), tmp_path / "animations")
+    return TestClient(create_app(index, ColorEncoder(), animations, tmp_path))
 
 
 def test_search(client: TestClient) -> None:
@@ -65,7 +80,7 @@ def test_portrait_page_with_available_sizes(client: TestClient) -> None:
     details = client.get("/api/portraits/a").json()
     assert details["portrait"]["id"] == "a"
     assert details["sizes"] == ["full", "small"]
-    assert client.get("/originals/a/full").content == b"full"
+    assert client.get("/originals/a/full").headers["content-type"] == "image/png"
     assert client.get("/portrait/a").status_code == 200
     # THEN only portrait images are served
     assert client.get("/originals/a/medium").status_code == 404
@@ -74,3 +89,32 @@ def test_portrait_page_with_available_sizes(client: TestClient) -> None:
     # THEN a portrait whose pack was deleted has no images
     assert client.get("/api/portraits/b").json()["sizes"] == []
     assert client.get("/api/portraits/unknown").status_code == 404
+
+
+def wait_for_animation(client: TestClient, portrait_id: str) -> str:
+    for _ in range(100):
+        status = client.get(f"/api/portraits/{portrait_id}").json()["animation"]
+        if status != "waiting":
+            return status
+        time.sleep(0.02)
+    raise TimeoutError()
+
+
+def test_animation(client: TestClient) -> None:
+    assert client.get("/api/portraits/a").json()["animation"] == "none"
+    assert client.get("/animations/a").status_code == 404
+
+    assert (
+        client.post("/api/portraits/a/animation", json={"prompt": "the cloak moves", "loop": False}).status_code == 202
+    )
+    assert wait_for_animation(client, "a") == "ready"
+    assert client.get("/animations/a").content == b"the cloak moves, loop=False"
+    # THEN without a prompt it is made for the portrait
+    client.post("/api/portraits/a/animation", json={})
+    assert wait_for_animation(client, "a") == "ready"
+    assert b"breathes" in client.get("/animations/a").content
+
+    client.post("/api/portraits/a/animation", json={"prompt": "fail"})
+    assert wait_for_animation(client, "a") == "failed"
+    # THEN a portrait without the original can not be animated
+    assert client.post("/api/portraits/b/animation", json={}).status_code == 404

@@ -11,7 +11,9 @@
     --text: light-dark(#1b2022, #e6e9e7);
     --muted: light-dark(#5b6569, #9aa5a8);
     --line: light-dark(#d3d8d6, #343b3f);
+    --surface: light-dark(#ffffff, #202528);
     --accent: light-dark(#0f6b62, #62c9bb);
+    --on-accent: light-dark(#ffffff, #10201e);
   }
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.45 system-ui, sans-serif; }
@@ -22,6 +24,16 @@
   .muted { color: var(--muted); margin: 0; overflow-wrap: anywhere; }
   #view { display: flex; flex-wrap: wrap; gap: 28px; align-items: flex-start; margin-top: 16px; }
   #tags { display: flex; flex-wrap: wrap; gap: 4px 14px; }
+  #animate { display: flex; flex-wrap: wrap; gap: 8px; max-width: 520px; margin-top: 20px; }
+  #animate label { flex-basis: 100%; font-size: .9rem; }
+  #animate input[name=prompt] { flex: 1; min-width: 0; padding: 9px 12px; font: inherit; color: inherit; background: var(--surface);
+    border: 1px solid var(--line); border-radius: 8px; }
+  button { padding: 0 18px; font: inherit; font-weight: 600; border: 0; border-radius: 8px;
+    background: var(--accent); color: var(--on-accent); cursor: pointer; }
+  button:disabled { opacity: .5; cursor: default; }
+  #animation { margin-top: 12px; }
+  #animation-status:not(:empty) { margin-top: 10px; }
+  video { display: block; width: 400px; max-width: 100%; border-radius: 6px; background: var(--line); }
   #smaller { display: flex; flex-wrap: wrap; gap: 20px; align-items: flex-start; margin-top: 24px; }
   #side { flex: 1 1 300px; min-width: 0; }
   figure { margin: 0; max-width: 100%; }
@@ -42,6 +54,18 @@
       <p class="muted" id="game"></p>
       <p id="description"></p>
       <p id="tags"></p>
+      <form id="animate">
+        <input name="prompt" maxlength="1000" aria-label="What should move" placeholder="What should move (optional)">
+        <button>Animate</button>
+        <label><input type="checkbox" name="loop" checked> Seamless loop, with less movement</label>
+      </form>
+      <p id="animation-status" class="muted" role="status"></p>
+      <div id="animation" hidden>
+        <figure>
+          <video autoplay loop muted playsinline controls></video>
+          <figcaption>AI-generated animation</figcaption>
+        </figure>
+      </div>
       <div id="smaller"></div>
     </div>
   </div>
@@ -70,6 +94,43 @@
     return node;
   }
 
+  const ANIMATION_STATUSES = {
+    none: "",
+    waiting: "Making the animation. It takes a few minutes, you can leave this page.",
+    ready: "",
+    failed: "The animation failed. Check that ComfyUI is running (task comfyui) and try again.",
+  };
+
+  function showAnimation(status) {
+    byId("animation-status").textContent = ANIMATION_STATUSES[status];
+    byId("animate").querySelector("button").disabled = status === "waiting";
+    byId("animation").hidden = status !== "ready";
+    if (status === "ready") byId("animation").querySelector("video").src = `/animations/${id}?t=${Date.now()}`;
+    if (status === "waiting") setTimeout(checkAnimation, 3000);
+  }
+
+  async function checkAnimation() {
+    try {
+      const response = await fetch(`/api/portraits/${id}`);
+      showAnimation((await response.json()).animation);
+    } catch {
+      setTimeout(checkAnimation, 3000);
+    }
+  }
+
+  byId("animate").addEventListener("submit", async event => {
+    event.preventDefault();
+    const response = await fetch(`/api/portraits/${id}/animation`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        prompt: event.target.elements.prompt.value,
+        loop: event.target.elements.loop.checked,
+      }),
+    }).catch(() => null);
+    showAnimation(response?.ok ? "waiting" : "failed");
+  });
+
   async function show() {
     const response = await fetch(`/api/portraits/${id}`);
     if (response.status === 404) {
@@ -77,7 +138,7 @@
       return;
     }
     if (!response.ok) throw new Error(response.status);
-    const { portrait, sizes } = await response.json();
+    const { portrait, sizes, animation } = await response.json();
     const name = portrait.name ?? "Unnamed portrait";
     document.title = `${name} – CRPG portrait`;
     byId("name").textContent = name;
@@ -103,6 +164,8 @@
     }
     for (const size of sizes) byId(size === "full" ? "full" : "smaller").append(figure(size, name));
     if (!sizes.length) byId("status").textContent = "The files of this portrait were moved or deleted from the pack folder.";
+    byId("animate").hidden = !sizes.includes("full");
+    showAnimation(animation);
     byId("view").hidden = false;
   }
 

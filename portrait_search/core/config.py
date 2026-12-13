@@ -30,11 +30,16 @@ class Config(BaseSettings):
     experiment: str = Field(default=None, alias="EXPERIMENT")
 
     catalog_sources_path: Path = Field(default=Path("sources.yaml"), alias="CATALOG_SOURCES_PATH")
+    # Folders of games with archives that `task packs` unpacks
+    packs_folder: Path = Field(default=Path(".data/packs"), alias="PACKS_FOLDER")
     catalog_encoder: str = Field(default="google/siglip2-base-patch16-384", alias="CATALOG_ENCODER")
     catalog_ai_detector: str = Field(default="haywoodsloan/ai-image-detector-deploy", alias="CATALOG_AI_DETECTOR")
 
     # Any server with an OpenAI-compatible API and a vision model, scripts/with-llama-server.sh runs one
     tagger_url: str = Field(default="http://127.0.0.1:8766", alias="TAGGER_URL")
+
+    # ComfyUI with Wan 2.2, scripts/comfyui-server.sh runs it
+    comfyui_url: str = Field(default="http://127.0.0.1:8189", alias="COMFYUI_URL")
 
     # Settings without a default are only needed by some of the commands, so they may stay empty
     model_config = SettingsConfigDict(str_strip_whitespace=True, validate_default=False)

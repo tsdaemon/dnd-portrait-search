@@ -25,6 +25,13 @@ tasks:
     cmds:
       - cp sources.example.yaml sources.yaml
 
+  packs:
+    desc: Unpack new archives from PACKS_FOLDER, then index and tag them
+    cmds:
+      - uv run python -m portrait_search.import_packs
+      - task: index
+      - task: tags
+
   index:
     desc: Build the search catalog from the packs in sources.yaml
     cmds:
@@ -41,6 +48,11 @@ tasks:
       PORT: '{{.PORT | default "8765"}}'
     cmds:
       - uv run uvicorn --factory portrait_search.web.app:create_default_app --host 127.0.0.1 --port {{.PORT}} {{.CLI_ARGS}}
+
+  comfyui:
+    desc: Run ComfyUI with Wan 2.2, the site needs it to animate portraits
+    cmds:
+      - scripts/comfyui-server.sh
 
   test:
     desc: Run tests, except for those that need MongoDB
