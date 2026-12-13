@@ -21,6 +21,7 @@
   h1 { font-size: 1.5rem; margin: 0 0 4px; overflow-wrap: anywhere; }
   .muted { color: var(--muted); margin: 0; overflow-wrap: anywhere; }
   #view { display: flex; flex-wrap: wrap; gap: 28px; align-items: flex-start; margin-top: 16px; }
+  #tags { display: flex; flex-wrap: wrap; gap: 4px 14px; }
   #smaller { display: flex; flex-wrap: wrap; gap: 20px; align-items: flex-start; margin-top: 24px; }
   #side { flex: 1 1 300px; min-width: 0; }
   figure { margin: 0; max-width: 100%; }
@@ -39,6 +40,8 @@
       <h1 id="name"></h1>
       <p class="muted" id="credit"></p>
       <p class="muted" id="game"></p>
+      <p id="description"></p>
+      <p id="tags"></p>
       <div id="smaller"></div>
     </div>
   </div>
@@ -48,7 +51,7 @@
   const byId = name => document.getElementById(name);
   const LABELS = { full: "Full length", medium: "Medium", small: "Small" };
 
-  if (document.referrer.startsWith(location.origin + "/?")) byId("back").href = document.referrer;
+  if (document.referrer.startsWith(`${location.origin}/?`)) byId("back").href = document.referrer;
 
   function figure(size, name) {
     const link = document.createElement("a");
@@ -90,6 +93,14 @@
       byId("credit").append(portrait.source_title);
     }
     if (portrait.author) byId("credit").append(` by ${portrait.author}`);
+    byId("description").textContent = portrait.description ?? "";
+    for (const tag of new Set(Object.values(portrait.tags).flat())) {
+      if (["none", "hidden", "unclear"].includes(tag)) continue;
+      const link = document.createElement("a");
+      link.href = `/?tag=${encodeURIComponent(tag)}`;
+      link.textContent = tag;
+      byId("tags").append(link);
+    }
     for (const size of sizes) byId(size === "full" ? "full" : "smaller").append(figure(size, name));
     if (!sizes.length) byId("status").textContent = "The files of this portrait were moved or deleted from the pack folder.";
     byId("view").hidden = false;

@@ -8,12 +8,16 @@ from PIL import Image
 from tqdm import tqdm
 
 from .ai_filter import AI_SCORE_THRESHOLD, AIDetector, get_ai_scores
+from .colors import get_colors
 from .encoder import Encoder, Vectors
-from .entities import CatalogPortrait, Setting, Source, Style
+from .entities import CatalogPortrait, Source
 from .style import StyleClassifier
+from .tagger import Annotation
 
 PORTRAIT_FILE_NAME = "Fulllength.png"
-THUMBNAIL_SIZE = (256, 384)
+ANNOTATIONS_FILE_NAME = "annotations.json"
+# Twice as big as on the page, for screens with high pixel density
+THUMBNAIL_SIZE = (512, 768)
 # Packs reuse the same art with a different crop, mirroring or compression
 DUPLICATE_SIMILARITY = 0.97
 BATCH_SIZE = 64
@@ -22,6 +26,18 @@ BATCH_SIZE = 64
 # Chosen for google/siglip2-base-patch16-384, check them again after changing the model
 MIN_BEST_SIMILARITY = 0.05
 MIN_SIMILARITY_SPREAD = 0.02
+
+
+def load_annotations(folder: Path) -> dict[str, Annotation]:
+    path = folder / ANNOTATIONS_FILE_NAME
+    if not path.exists():
+        return {}
+    return {k: Annotation.model_validate(v) for k, v in json.loads(path.read_text()).items()}
+
+
+def save_annotations(annotations: dict[str, Annotation], folder: Path) -> None:
+    data = {k: v.model_dump() for k, v in annotations.items()}
+    (folder / ANNOTATIONS_FILE_NAME).write_text(json.dumps(data, indent=1, ensure_ascii=False))
 
 
 class CatalogIndex:
@@ -40,33 +56,18 @@ class CatalogIndex:
         self.vectors = vectors
         self.originals = originals
 
-    def search(
-        self,
-        query: Vectors,
-        setting: Setting | None = None,
-        style: Style | None = None,
-        game: str | None = None,
-    ) -> list[CatalogPortrait]:
-        """Returns portraits that match the query, the closest first. Filters only narrow the results."""
-        similarities = self.vectors @ query
+    def get_similar(self, query: Vectors) -> list[CatalogPortrait]:
+        """Returns portraits that are similar enough to the query, the closest first."""
+        similarities = self.get_similarities(query)
         # Similarities are only comparable within one query: the cutoff is halfway from an average portrait to the best
         best, average = similarities.max(), similarities.mean()
         if best < MIN_BEST_SIMILARITY or best - average < MIN_SIMILARITY_SPREAD:
             return []
         cutoff = (best + average) / 2
-        result = []
-        for i in np.argsort(-similarities):
-            if similarities[i] < cutoff:
-                break
-            portrait = self.portraits[i]
-            if setting and portrait.setting != setting:
-                continue
-            if style and portrait.style != style:
-                continue
-            if game and portrait.game != game:
-                continue
-            result.append(portrait)
-        return result
+        return [self.portraits[i] for i in np.argsort(-similarities) if similarities[i] >= cutoff]
+
+    def get_similarities(self, query: Vectors) -> Vectors:
+        return self.vectors @ query
 
     def save(self, folder: Path) -> None:
         np.save(folder / "vectors.npy", self.vectors)
@@ -79,6 +80,12 @@ class CatalogIndex:
     def load(cls, folder: Path) -> "CatalogIndex":
         metadata = json.loads((folder / "portraits.json").read_text())
         portraits = [CatalogPortrait.model_validate(p) for p in metadata["portraits"]]
+        # Annotations are made by a separate command, and stay after the index is built again
+        annotations = load_annotations(folder)
+        for portrait in portraits:
+            if annotation := annotations.get(portrait.id):
+                portrait.description = annotation.description
+                portrait.tags = {**annotation.tags, **portrait.tags}
         originals = {k: Path(v) for k, v in json.loads((folder / "originals.json").read_text()).items()}
         return cls(metadata["encoder"], portraits, np.load(folder / "vectors.npy"), originals)
 
@@ -117,18 +124,19 @@ def build_index(
                 continue
             if vectors and np.max(np.stack(vectors) @ vector) >= DUPLICATE_SIMILARITY:
                 continue
-            image.thumbnail(THUMBNAIL_SIZE)
-            image.save(thumbnails / f"{candidate.id}.webp", quality=80)
+            image.thumbnail(THUMBNAIL_SIZE, Image.Resampling.LANCZOS)
+            image.save(thumbnails / f"{candidate.id}.webp", quality=90)
             portraits.append(
                 CatalogPortrait(
                     id=candidate.id,
-                    name=_get_name(candidate.path.relative_to(candidate.source.path)),
+                    name=_get_name(candidate.path, candidate.source.path),
                     source_title=candidate.source.title,
                     source_url=candidate.source.url,
                     author=candidate.source.author,
                     game=candidate.source.game,
                     setting=candidate.source.setting,
                     style=candidate.source.style or style_classifier.classify(vector),
+                    tags={"color": [color.value for color in get_colors(image)]},
                 )
             )
             vectors.append(vector)
@@ -169,7 +177,7 @@ def _find_portraits(sources: list[Source]) -> list[Candidate]:
     return list(result.values())
 
 
-def _get_name(path: Path) -> str | None:
-    """Top folder is usually a character name, but some packs only have numbers."""
-    name = path.parts[0]
-    return name if len(path.parts) > 1 and not name.isdigit() else None
+def _get_name(path: Path, source: Path) -> str | None:
+    """Top folder is usually a character name, but some packs only have numbers or repeat the name of the pack."""
+    folders = [folder for folder in path.relative_to(source).parts[:-1] if folder != source.name]
+    return folders[0] if folders and not folders[0].isdigit() else None

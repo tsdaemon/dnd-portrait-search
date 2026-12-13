@@ -45,6 +45,14 @@ class CatalogPortrait(BaseModel):
     game: str
     setting: Setting
     style: Style
+    # Written by the vision model together with tags
+    description: str | None = None
+    # Tags by group, see tags.yaml
+    tags: dict[str, list[str]] = Field(default_factory=dict)
+
+    @property
+    def all_tags(self) -> set[str]:
+        return {tag for tags in self.tags.values() for tag in tags}
 
 
 def load_sources(path: Path) -> list[Source]:

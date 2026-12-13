@@ -30,6 +30,11 @@ tasks:
     cmds:
       - uv run python -m portrait_search.build_catalog
 
+  tags:
+    desc: Tag new portraits with a local vision model (-- --all to tag everything again)
+    cmds:
+      - scripts/with-llama-server.sh uv run python -m portrait_search.tag_catalog {{.CLI_ARGS}}
+
   web:
     desc: Run the search site on http://127.0.0.1:8765 (PORT=... to change)
     vars:

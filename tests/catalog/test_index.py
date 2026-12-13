@@ -12,8 +12,9 @@ from PIL import Image, PngImagePlugin
 from portrait_search.catalog.ai_filter import AIDetector
 from portrait_search.catalog.encoder import Encoder
 from portrait_search.catalog.entities import CatalogPortrait, Setting, Source, Style
-from portrait_search.catalog.index import THUMBNAIL_SIZE, CatalogIndex, build_index
+from portrait_search.catalog.index import THUMBNAIL_SIZE, CatalogIndex, build_index, save_annotations
 from portrait_search.catalog.style import StyleClassifier
+from portrait_search.catalog.tagger import Annotation
 
 RED, GREEN, BLUE = (255, 0, 0), (0, 255, 0), (0, 0, 255)
 MakePortrait = Callable[[Path, tuple[int, int, int]], Path]
@@ -37,7 +38,7 @@ def scifi(tmp_path: Path) -> Source:
     return Source(id="scifi", title="Sci-fi pack", game="Rogue Trader", setting=Setting.SCIFI, path=path)
 
 
-def test_search_and_filters(
+def test_build_load_and_search(
     tmp_path: Path,
     fantasy: Source,
     scifi: Source,
@@ -48,7 +49,7 @@ def test_search_and_filters(
 ) -> None:
     # GIVEN a red and a green portrait in different settings
     make_portrait(fantasy.path / "Amiri", RED)
-    make_portrait(scifi.path / "0001", GREEN)
+    make_portrait(scifi.path / scifi.path.name / "0001", GREEN)
     # WHEN the index is built and loaded again
     build_index([fantasy, scifi], encoder, detector, styles, tmp_path / "index")
     index = CatalogIndex.load(tmp_path / "index")
@@ -56,12 +57,10 @@ def test_search_and_filters(
     # THEN numeric folders are not used as names
     assert [p.name for p in index.portraits] == ["Amiri", None]
     # THEN only the portrait of the right color is found
-    assert [p.source_title for p in index.search(red)] == ["Fantasy pack"]
-    assert [p.source_title for p in index.search(green)] == ["Sci-fi pack"]
-    # THEN filters only narrow the results
-    assert len(index.search(red, setting=Setting.FANTASY, game="Kingmaker")) == 1
-    assert index.search(red, setting=Setting.SCIFI) == []
-    assert index.search(red, game="Rogue Trader") == []
+    assert [p.source_title for p in index.get_similar(red)] == ["Fantasy pack"]
+    assert [p.source_title for p in index.get_similar(green)] == ["Sci-fi pack"]
+    # THEN colors are known without a vision model
+    assert [p.tags for p in index.portraits] == [{"color": ["red"]}, {"color": ["green"]}]
 
 
 @pytest.mark.parametrize(
@@ -87,7 +86,7 @@ def test_search_cutoff(similarities: list[float], expected: list[str]) -> None:
         for i in range(len(similarities))
     ]
     index = CatalogIndex("", portraits, np.array(similarities, dtype=np.float32)[:, None], originals={})
-    assert [p.id for p in index.search(np.ones(1, dtype=np.float32))] == expected
+    assert [p.id for p in index.get_similar(np.ones(1, dtype=np.float32))] == expected
 
 
 def test_style_is_guessed_unless_source_sets_it(
@@ -109,8 +108,6 @@ def test_style_is_guessed_unless_source_sets_it(
         "Anime": Style.ANIME,
         "From anime pack": Style.ANIME,
     }
-    red = encoder.encode_texts(["red"])[0]
-    assert [p.name for p in index.search(red, style=Style.PAINTED)] == ["Painted"]
 
 
 def test_only_small_thumbnails_are_stored(
@@ -205,3 +202,21 @@ def test_detector_mistakes_are_avoided(
     old = datetime(2019, 5, 5).timestamp()
     os.utime(blue, (old, old))
     assert len(build_index([fantasy], encoder, detector, styles, tmp_path / "index").portraits) == 2
+
+
+def test_annotations_stay_after_the_index_is_built_again(
+    tmp_path: Path,
+    fantasy: Source,
+    encoder: Encoder,
+    detector: AIDetector,
+    styles: StyleClassifier,
+    make_portrait: MakePortrait,
+) -> None:
+    red = make_portrait(fantasy.path / "Amiri", RED)
+    build_index([fantasy], encoder, detector, styles, tmp_path / "index")
+    annotation = Annotation(description="A barbarian", tags={"role": ["barbarian"]})
+    save_annotations({sha1(red): annotation}, tmp_path / "index")
+    build_index([fantasy], encoder, detector, styles, tmp_path / "index")
+    portrait = CatalogIndex.load(tmp_path / "index").portraits[0]
+    assert portrait.description == "A barbarian"
+    assert portrait.tags == {"role": ["barbarian"], "color": ["red"]}

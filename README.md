@@ -13,6 +13,7 @@ You need [uv](https://docs.astral.sh/uv/) and [Task](https://taskfile.dev/). A G
 ```bash
 task setup   # install dependencies, create sources.yaml
 task index   # build the catalog, downloads about 2.2 GB of models the first time
+task tags    # optional: describe and tag portraits with a local vision model
 task web     # http://127.0.0.1:8765
 ```
 
@@ -29,6 +30,29 @@ packs, it is shown once, and the first pack in the list gets the credit.
 | Setting: fantasy, sci-fi | `setting` of the pack |
 | Style: painted, anime | `style` of the pack. If it is not set, the model guesses it for every portrait and can miss some anime |
 | Game | `game` of the pack |
+| Tags | A local vision model, see below |
+| Colors | Counted from pixels, up to three main colors of a portrait |
+
+## Tags
+
+`task tags` runs a vision model in [llama.cpp](https://github.com/ggml-org/llama.cpp) and stops it at the end. The model
+writes a short description of every new portrait, and chooses tags from
+[tags.yaml](portrait_search/catalog/tags.yaml): gender, race, role, weapons, outfit, hair, background and so on.
+Qwen3.5 9B (Q4_K_M) takes about 7 GB of video memory and 2-3 seconds per portrait. The main tags are mostly right, but
+expect an extra weapon or pointed ears here and there.
+
+Put paths to `.env`:
+
+```bash
+LLAMA_SERVER=/path/to/llama-server
+LLAMA_LIBS=/path/to/cuda/libraries  # if they are not installed in the system
+TAGGER_MODEL=/path/to/Qwen3.5-9B-Q4_K_M.gguf
+TAGGER_MMPROJ=/path/to/mmproj-F16.gguf
+```
+
+A query is searched by tags first: words in English and Ukrainian are matched with the vocabulary, so "рудоволоса
+лучниця" means `red hair`, `female`, `archer`. Portraits with all of these tags go first, similar ones follow. Other
+words only affect the similarity.
 
 ## AI-generated images
 
@@ -58,8 +82,9 @@ Nexus Mods does not allow scraping, and public applications that use its API hav
 ## How it works
 
 - `portrait_search/catalog` encodes portraits with [SigLIP 2](https://huggingface.co/google/siglip2-base-patch16-384),
-  and stores vectors, metadata and 256 px previews in `.data/catalog`. A search compares the query with all the vectors,
-  and shows portraits that are closer to the best match than to an average portrait.
+  and stores vectors, metadata and 512 px previews in `.data/catalog`.
+- `search.py` finds tags in the query. Similar portraits are those whose vectors are closer to the best match than to an
+  average portrait.
 - `portrait_search/web` is the site and its API.
 
 Settings are environment variables or lines in `.env`, see `portrait_search/core/config.py`.

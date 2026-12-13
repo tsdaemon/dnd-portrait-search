@@ -36,10 +36,23 @@
   fieldset input:focus-visible + span { outline: 2px solid var(--text); outline-offset: -4px; }
   select { padding: 7px 10px; font: inherit; color: inherit; background: var(--surface);
     border: 1px solid var(--line); border-radius: 8px; max-width: 100%; }
-  #status { min-height: 1.5em; margin: 18px 0 12px; color: var(--muted); }
-  #results { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 22px 16px;
+  details { border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+  summary { padding: 8px 14px; cursor: pointer; }
+  #groups { display: grid; grid-template-columns: 110px 1fr; gap: 10px 12px; padding: 4px 14px 14px; align-items: baseline; }
+  .group-name { color: var(--muted); }
+  .group-name::first-letter { text-transform: uppercase; }
+  .tags { display: flex; flex-wrap: wrap; gap: 6px; }
+  .tag { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; font: inherit; font-size: .9rem;
+    font-weight: 400; color: inherit; background: none; border: 1px solid var(--line); border-radius: 8px; }
+  .tag:hover { border-color: var(--accent); }
+  .tag[aria-pressed=true] { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+  .tag small { opacity: .7; }
+  .swatch { width: 14px; height: 14px; border-radius: 3px; border: 1px solid var(--muted); }
+  #status { margin: 18px 0 0; color: var(--muted); }
+  h2 { font-size: 1.05rem; margin: 22px 0 12px; }
+  .results { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 22px 16px;
     list-style: none; margin: 0; padding: 0; }
-  #results img { display: block; width: 100%; aspect-ratio: 692 / 1024; object-fit: cover;
+  .results img { display: block; width: 100%; aspect-ratio: 692 / 1024; object-fit: cover;
     margin-bottom: 8px; border-radius: 6px; background: var(--line); }
   .name { font-weight: 600; overflow-wrap: anywhere; }
   .credit { font-size: .875rem; color: var(--muted); overflow-wrap: anywhere; }
@@ -47,6 +60,7 @@
   .view { display: block; color: inherit; text-decoration: none; }
   .view:hover .name { text-decoration: underline; }
   .view:hover img { outline: 2px solid var(--accent); }
+  @media (max-width: 560px) { #groups { grid-template-columns: 1fr; gap: 4px; } }
   :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   footer { margin-top: 48px; padding-bottom: 32px; font-size: .875rem; color: var(--muted); }
 </style>
@@ -56,7 +70,7 @@
   <h1>CRPG portrait search</h1>
   <form id="form">
     <div class="query">
-      <input type="search" name="q" required maxlength="300" autofocus aria-label="Describe a character"
+      <input type="search" name="q" maxlength="300" autofocus aria-label="Describe a character"
              placeholder="Describe a character, in any language">
       <button>Search</button>
     </div>
@@ -73,15 +87,27 @@
       </fieldset>
       <select name="game" aria-label="Game"></select>
     </div>
+    <div class="tags" id="selected" aria-label="Selected tags" hidden></div>
+    <details>
+      <summary>Filter by tags and colors</summary>
+      <div id="groups"></div>
+    </details>
   </form>
   <p id="status" role="status"></p>
-  <ul id="results"></ul>
+  <section id="exact" hidden><h2></h2><ul class="results"></ul></section>
+  <section id="similar" hidden><h2></h2><ul class="results"></ul></section>
 </main>
 <footer>Previews only. Portraits belong to their authors: follow the link under a portrait to get the original.</footer>
 <script>
   const form = document.getElementById("form");
   const status = document.getElementById("status");
-  const results = document.getElementById("results");
+  const groups = document.getElementById("groups");
+  const selected = document.getElementById("selected");
+  const selectedTags = new Set();
+  const SWATCHES = {
+    red: "#b3261e", orange: "#dd7a1f", gold: "#d1a52c", green: "#3f7d3a", teal: "#2b8f8c", blue: "#2f5fa8",
+    purple: "#70459c", pink: "#cf6a98", brown: "#6f4a2d", black: "#15171a", grey: "#85898c", white: "#f7f7f5",
+  };
   let games = [];
   let lastRequest = 0;
 
@@ -107,7 +133,7 @@
     const item = element("li");
     const image = element("img");
     image.src = `/thumbnails/${portrait.id}.webp`;
-    image.alt = portrait.name ?? `Portrait from ${portrait.source_title}`;
+    image.alt = portrait.description ?? portrait.name ?? `Portrait from ${portrait.source_title}`;
     image.loading = "lazy";
     const view = element("a", "view");
     view.href = `/portrait/${portrait.id}`;
@@ -130,19 +156,67 @@
     return item;
   }
 
+  function tagButton(tag, count, isColor) {
+    const button = element("button", "tag");
+    button.type = "button";
+    button.setAttribute("aria-pressed", selectedTags.has(tag));
+    if (isColor) {
+      const swatch = element("span", "swatch");
+      swatch.style.background = SWATCHES[tag];
+      button.append(swatch);
+    }
+    button.append(tag);
+    if (count !== undefined) button.append(element("small", "", String(count)));
+    button.addEventListener("click", () => {
+      if (!selectedTags.delete(tag)) selectedTags.add(tag);
+      search();
+    });
+    return button;
+  }
+
+  function showTags(facets) {
+    selected.hidden = !selectedTags.size;
+    selected.replaceChildren(...[...selectedTags].map(tag => {
+      const button = tagButton(tag);
+      button.append(" ×");
+      button.setAttribute("aria-label", `Remove tag ${tag}`);
+      return button;
+    }));
+    groups.replaceChildren(...Object.entries(facets).flatMap(([name, tags]) => {
+      const list = element("div", "tags");
+      list.append(...Object.entries(tags).map(([tag, count]) => tagButton(tag, count, name === "color")));
+      return [element("div", "group-name", name), list];
+    }));
+  }
+
+  function showSection(id, title, portraits) {
+    const section = document.getElementById(id);
+    section.hidden = !portraits.length;
+    section.querySelector("h2").textContent = title;
+    section.querySelector("ul").replaceChildren(...portraits.map(card));
+  }
+
   async function search() {
     const params = new URLSearchParams([...new FormData(form)].filter(([, value]) => value.trim()));
-    if (!params.has("q")) return;
-    history.replaceState(null, "", `?${params}`);
+    for (const tag of selectedTags) params.append("tag", tag);
+    history.replaceState(null, "", params.size ? `?${params}` : "/");
     const request = ++lastRequest;
-    status.textContent = "Searching…";
     try {
       const response = await fetch(`/api/search?${params}`);
       if (!response.ok) throw new Error(response.status);
-      const portraits = await response.json();
+      const result = await response.json();
       if (request !== lastRequest) return;
-      results.replaceChildren(...portraits.map(card));
-      status.textContent = portraits.length ? `${portraits.length} matching portrait${portraits.length === 1 ? "" : "s"}` : "Nothing similar enough. Try other words or filters.";
+      const tags = result.query_tags.join(", ");
+      status.textContent = "";
+      if (tags && !result.exact.length) status.textContent = `No portrait has all of these tags: ${tags}.`;
+      else if (!result.exact.length && !result.similar.length) status.textContent = "Nothing similar enough.";
+      if (result.missing_tags.length) {
+        status.textContent = `The catalog has no portraits tagged ${result.missing_tags.join(", ")}. ${status.textContent}`;
+      }
+      if (!result.exact.length && !result.similar.length) status.textContent += " Try other words or fewer filters.";
+      showTags(result.facets);
+      showSection("exact", tags ? `Tagged ${tags}: ${result.exact.length}` : `Portraits: ${result.exact.length}`, result.exact);
+      showSection("similar", `Similar: ${result.similar.length}`, result.similar);
     } catch {
       if (request === lastRequest) status.textContent = "Search failed. Check that the server is running and try again.";
     }
@@ -156,6 +230,7 @@
     games = loaded;
     const params = new URLSearchParams(location.search);
     form.elements.q.value = params.get("q") ?? "";
+    for (const tag of params.getAll("tag")) selectedTags.add(tag);
     form.elements.setting.value = params.get("setting") ?? "";
     form.elements.style.value = params.get("style") ?? "";
     fillGames();

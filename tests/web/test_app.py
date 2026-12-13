@@ -10,7 +10,7 @@ from portrait_search.web.app import create_app
 from tests.catalog.conftest import ColorEncoder
 
 
-def portrait(id: str, game: str, setting: Setting, style: Style) -> CatalogPortrait:
+def portrait(id: str, game: str, setting: Setting, style: Style, tags: list[str]) -> CatalogPortrait:
     return CatalogPortrait(
         id=id,
         name=id,
@@ -20,14 +20,15 @@ def portrait(id: str, game: str, setting: Setting, style: Style) -> CatalogPortr
         game=game,
         setting=setting,
         style=style,
+        tags={"role": tags},
     )
 
 
 @pytest.fixture
 def client(tmp_path: Path) -> TestClient:
     portraits = [
-        portrait("a", "Kingmaker", Setting.FANTASY, Style.ANIME),
-        portrait("b", "Rogue Trader", Setting.SCIFI, Style.PAINTED),
+        portrait("a", "Kingmaker", Setting.FANTASY, Style.ANIME, ["archer"]),
+        portrait("b", "Rogue Trader", Setting.SCIFI, Style.PAINTED, ["tech"]),
     ]
     pack = tmp_path / "pack"
     pack.mkdir()
@@ -40,11 +41,16 @@ def client(tmp_path: Path) -> TestClient:
 
 
 def test_search(client: TestClient) -> None:
-    assert [p["id"] for p in client.get("/api/search", params={"q": "green"}).json()] == ["b"]
-    assert [p["id"] for p in client.get("/api/search", params={"q": "green", "setting": "fantasy"}).json()] == []
-    assert [p["id"] for p in client.get("/api/search", params={"q": "red", "style": "anime"}).json()] == ["a"]
-    assert client.get("/api/search", params={"q": ""}).status_code == 422
-    assert client.get("/api/search", params={"q": "green", "setting": "western"}).status_code == 422
+    def search(**params: str) -> tuple[list[str], list[str]]:
+        result = client.get("/api/search", params=params).json()
+        return [p["id"] for p in result["exact"]], [p["id"] for p in result["similar"]]
+
+    assert search(q="green") == ([], ["b"])
+    assert search(q="green", setting="fantasy") == ([], [])
+    assert search(q="red", style="anime") == ([], ["a"])
+    assert search() == (["a", "b"], [])
+    assert search(tag="archer") == (["a"], [])
+    assert client.get("/api/search", params={"setting": "western"}).status_code == 422
 
 
 def test_games_and_page(client: TestClient) -> None:

@@ -9,6 +9,7 @@ from pydantic import BaseModel
 from portrait_search.catalog.encoder import Encoder, SiglipEncoder
 from portrait_search.catalog.entities import CatalogPortrait, Setting, Style
 from portrait_search.catalog.index import CatalogIndex
+from portrait_search.catalog.search import CatalogSearch, Filters, SearchResult
 from portrait_search.core.config import Config
 
 STATIC_FOLDER = Path(__file__).parent / "static"
@@ -36,6 +37,7 @@ class Game(BaseModel):
 
 def create_app(index: CatalogIndex, encoder: Encoder, thumbnails: Path) -> FastAPI:
     app = FastAPI(title="CRPG portrait search")
+    catalog = CatalogSearch(index, encoder)
     portraits = {portrait.id: portrait for portrait in index.portraits}
 
     def get_original(portrait_id: str, size: Size) -> Path:
@@ -51,12 +53,13 @@ def create_app(index: CatalogIndex, encoder: Encoder, thumbnails: Path) -> FastA
 
     @app.get("/api/search")
     def search(
-        q: str = Query(min_length=1, max_length=300),
+        q: str = Query(default="", max_length=300),
         setting: Setting | None = None,
         style: Style | None = None,
         game: str | None = None,
-    ) -> list[CatalogPortrait]:
-        return index.search(encoder.encode_texts([q])[0], setting=setting, style=style, game=game)
+        tag: list[str] = Query(default=[]),
+    ) -> SearchResult:
+        return catalog.search(q, Filters(setting=setting, style=style, game=game, tags=set(tag)))
 
     @app.get("/api/portraits/{portrait_id}")
     def details(portrait_id: str) -> PortraitDetails:

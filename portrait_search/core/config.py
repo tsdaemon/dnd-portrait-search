@@ -33,6 +33,9 @@ class Config(BaseSettings):
     catalog_encoder: str = Field(default="google/siglip2-base-patch16-384", alias="CATALOG_ENCODER")
     catalog_ai_detector: str = Field(default="haywoodsloan/ai-image-detector-deploy", alias="CATALOG_AI_DETECTOR")
 
+    # Any server with an OpenAI-compatible API and a vision model, scripts/with-llama-server.sh runs one
+    tagger_url: str = Field(default="http://127.0.0.1:8766", alias="TAGGER_URL")
+
     # Settings without a default are only needed by some of the commands, so they may stay empty
     model_config = SettingsConfigDict(str_strip_whitespace=True, validate_default=False)
 

@@ -1,0 +1,181 @@
+---
+# Tags that the vision model may choose from, by group. Every tag has beginnings of words that mean it in a query,
+# in English and Ukrainian. A phrase of several words matches the beginnings of words in a row.
+# Latin beginnings of up to three letters only match whole words and plurals. A word may mean several tags.
+# Groups without a question are not asked from the model: colors are counted from pixels.
+# After changing tags run `task tags -- --all`, changing only the words needs no new tags.
+gender:
+  multiple: false
+  question: Gender of the main character
+  tags:
+    female: [female, woman, women, girl, lady, queen, princess, witch, nun, жін, дівч, діва, королев, принцес, лучниц, воїтельк, чарівниц, чаклунк, відьм, ельфійк, жриц, черниц, мисливиц, розбійниц, лицарк, шляхтянк, красун]
+    male: [male, man, men, boy, guy, king, prince, чолов, хлоп, мужик, король, короля, принц]
+    unclear: []
+race:
+  multiple: false
+  question: Race or species of the main character. Use human only if nothing suggests another race
+  tags:
+    human: [human, людин, людськ]
+    elf: [elf, elves, elven, elvish, ельф, ельфійк]
+    dwarf: [dwarf, dwarv, дварф, дворф]
+    gnome: [gnome, гном]
+    halfling: [halfling, hobbit, напіврослик, гобіт, хобіт]
+    orc: [orc, orcish, half-orc, орк, орч, напіворк]
+    goblin: [goblin, гоблін]
+    tiefling: [tiefling, тіфлінг, тифлінг]
+    demon: [demon, devil, демон, диявол, чорт]
+    angel: [angel, aasimar, янгол, ангел, аасимар]
+    undead: [undead, zombie, skeleton, vampire, lich, нежит, зомбі, скелет, вампір, ліч]
+    reptilian: [reptil, lizard, kobold, dragonborn, рептил, ящір, ящер, кобольд]
+    fey: [fey, fairy, fairies, nymph, dryad, satyr, фея, феї, німф, дріад, сатир]
+    beastfolk: [beastfolk, catfolk, furry, werewol, звіролюд, перевертен, вовкулак]
+    alien: [alien, xeno, eldar, aeldari, drukhari, інопланет, прибул, ксенос, ельдар]
+    construct: [construct, robot, golem, android, робот, голем, андроїд]
+    animal: [animal, beast, тварин, звір]
+    monster: [monster, чудовис, монстр]
+role:
+  multiple: true
+  question: One or two roles in a role-playing game that fit the character best
+  tags:
+    warrior: [warrior, fighter, soldier, guard, воїн, воїтел, воїтельк, боєць, солдат, вартов, стражни]
+    knight: [knight, paladin, templar, лицар, лицарк, паладин]
+    barbarian: [barbarian, berserk, варвар, берсерк]
+    archer: [archer, лучни, лучниц]
+    hunter: [hunter, ranger, мислив, мисливиц, слідопит, рейнджер]
+    rogue: [rogue, thief, assassin, злоді, асасин, асассин, вбивц, розбійни, розбійниц]
+    mage: [mage, wizard, witch, sorcer, warlock, psyker, маг, чарів, чарівниц, чаклун, чаклунк, відьм, псайкер]
+    necromancer: [necromanc, некромант]
+    priest: [priest, cleric, monk, nun, жрець, жриц, клірик, монах, черни, черниц, священ]
+    druid: [druid, shaman, друїд, шаман]
+    bard: [bard, musician, бард, музик]
+    noble: [noble, king, queen, prince, princess, lord, шляхт, шляхтянк, король, короля, королев, принц, принцес, лорд, аристократ, вельмож]
+    commoner: [commoner, peasant, farmer, merchant, селян, фермер, торгов]
+    inquisitor: [inquisitor, інквізитор]
+    officer: [officer, commissar, captain, офіцер, комісар, капітан]
+    space marine: [space marine, astartes, adeptus astartes, космодесант, астартес]
+    tech: [tech, engineer, mechanic, scientist, техно, технік, інженер, механік, вчен]
+weapon:
+  multiple: true
+  question: Weapons that are clearly visible, held or worn
+  tags:
+    sword: [sword, blade, sabre, saber, меч, шабл, клинок, клинк]
+    two swords: [two swords, dual sword, dual-wield, two blades, два меч, двома меч, двох меч, дві шабл, парні меч]
+    greatsword: [greatsword, two-handed sword, дворучн]
+    dagger: [dagger, knife, knives, кинджал, ніж, нож]
+    axe: [axe, сокир]
+    hammer or mace: [hammer, mace, club, молот, булав, дубин]
+    polearm: [polearm, spear, halberd, lance, trident, glaive, спис, алебард, тризуб]
+    scythe: [scythe, sickle, косу, косою, серп]
+    bow: [bow, лук]
+    crossbow: [crossbow, арбалет]
+    staff: [staff, посох]
+    gun: [gun, rifle, pistol, firearm, bolter, рушниц, гвинтів, пістол, вогнепал, болтер]
+    shield: [shield, щит]
+    whip: [whip, батіг, батог]
+outfit:
+  multiple: false
+  question: Main outfit of the character
+  tags:
+    heavy armor: [heavy armor, heavy armour, plate, power armor, power armour, важк, лат, силов]
+    light armor: [light armor, light armour, leather, легк, шкірян]
+    robe: [robe, мант, ряс]
+    clothes: []
+    revealing: []
+    none: []
+hair:
+  multiple: false
+  question: Color of the hair on the head. Use hidden if a hood, a hat or a helmet covers it
+  tags:
+    red hair: [red-hair, red hair, redhead, ginger, рудоволос, рудий, руда, руде, рудо, рудого, рудої]
+    blonde hair: [blond, fair-hair, білявк, блонд, світловолос, русяв]
+    brown hair: [brown hair, brown-hair, brunet, брюнет, шатен]
+    black hair: [black hair, black-hair, dark-hair, dark hair, чорноволос, темноволос]
+    white hair: [white hair, white-hair, grey hair, gray hair, grey-hair, gray-hair, silver hair, сиве, сивий, сива, сивоволос, біловолос]
+    colorful hair: [blue hair, green hair, purple hair, pink hair, синьоволос]
+    bald: [bald, лисий, лиса голов, лисим]
+    hidden: []
+age:
+  multiple: false
+  question: Apparent age of the character
+  tags:
+    child: [child, kid, дитин, дитяч]
+    young: [young, молод, юн]
+    adult: []
+    old: [old, elderly, aged, стар, літн, дід]
+feature:
+  multiple: true
+  question: Features that are clearly visible
+  tags:
+    beard: [beard, бород]
+    hood: [hood, каптур, капюшон]
+    helmet: [helmet, шолом]
+    mask: [mask, маск]
+    hat: [hat, капелюх]
+    crown: [crown, tiara, корон, діадем]
+    cloak: [cloak, cape, плащ, накидк]
+    horns: [horn, antler, рог, ріг]
+    wings: [wing, крил]
+    pointed ears: [pointed ear, гострі вух, гостровух]
+    scar: [scar, шрам]
+    eyepatch: [eyepatch, eye patch, пов'язк]
+    tattoo: [tattoo, татую]
+    face paint: [face paint, warpaint, бойов розфарб, розфарбуван]
+    glowing eyes: [glowing eye, палаюч, сяюч]
+    cybernetics: [cyber, augment, bionic, кібер, аугмент, біонік]
+    fur: [fur, furs, хутр]
+    smoking: [smok, pipe, люльк, курить]
+    book: [book, scroll, книг, книж, сувій, сувоє]
+    musical instrument: [lute, guitar, harp, flute, лютн, гітар, арф, флейт]
+magic:
+  multiple: true
+  question: Visible magic or supernatural effects
+  tags:
+    magic: [magic, spell, магі, закляття, чарує, чаклує]
+    fire: [fire, flame, вогон, вогн, полум]
+    lightning: [lightning, electric, блискавк, блискавиц, електри]
+    ice: [ice, frost, лід, льод, криг, мороз]
+    light: [holy light, divine light, святе світл]
+companion:
+  multiple: true
+  question: Animals or creatures next to the main character. Not the character itself
+  tags:
+    wolf or dog: [wolf, wolves, dog, hound, вовк, вовч, собак, пес, псом]
+    horse: [horse, кін, коня, конем, верхи]
+    bird: [bird, raven, crow, eagle, owl, птах, ворон, орел, орлом, сова, совою]
+    cat: [cat, lion, tiger, panther, кіт, кішк, котом, лев, тигр, пантер]
+    dragon: [dragon, дракон]
+    other animal: []
+background:
+  multiple: true
+  question: Place behind the character, up to two
+  tags:
+    forest: [forest, wood, ліс, лісі]
+    mountains: [mountain, гори, горах]
+    field: [field, meadow, grass, пол, луг, трав]
+    snow: [snow, winter, сніг, сніж, зим]
+    water: [sea, river, lake, море, морі, річк, озер]
+    desert: [desert, пустел]
+    city: [city, town, village, street, місто, міст, село, вулиц]
+    castle: [castle, fortress, замок, замк, фортец]
+    interior: [interior, indoors, room, tavern, library, кімнат, таверн, бібліотек]
+    temple: [temple, church, cathedral, храм, церкв, собор]
+    ruins: [ruin, руїн]
+    cave or dungeon: [cave, dungeon, печер, підземел]
+    battlefield: [battle, war, битв, бою, війн]
+    spaceship: [spaceship, starship, космічн кораб, зореліт]
+    plain: []
+color:
+  multiple: true
+  tags:
+    red: [red, crimson, червон, багрян]
+    orange: [orange, помаранч, оранж]
+    gold: [gold, yellow, золот, жовт]
+    green: [green, зелен]
+    teal: [teal, cyan, turquoise, бірюз]
+    blue: [blue, син, блакит]
+    purple: [purple, violet, фіолет, пурпур]
+    pink: [pink, рожев]
+    brown: [brown, корич]
+    black: [black, чорн]
+    grey: [grey, gray, сір]
+    white: [white, біл]
