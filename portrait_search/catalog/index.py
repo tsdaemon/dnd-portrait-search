@@ -1,4 +1,5 @@
 import hashlib
+import io
 import json
 import os
 import re
@@ -21,6 +22,8 @@ PORTRAIT_FILE_NAME = "Fulllength.png"
 ANNOTATIONS_FILE_NAME = "annotations.json"
 # Twice as big as on the page, for screens with high pixel density
 THUMBNAIL_SIZE = (512, 768)
+# Full length portraits are 692 pixels wide. Some packs have an icon instead
+MIN_WIDTH = 400
 # Packs reuse the same art with a different crop, mirroring or compression
 DUPLICATE_SIMILARITY = 0.97
 BATCH_SIZE = 64
@@ -200,11 +203,16 @@ def _find_portraits(sources: list[Source]) -> tuple[list[Candidate], dict[str, P
         portraits: Counter[PurePath] = Counter(parent for folder in folders for parent in (folder, *folder.parents))
         pack = packs[source.id] = Pack(**source.model_dump(include=set(Pack.model_fields)), files=len(paths))
         for path, folder in zip(paths, folders):
-            file_hash = hashlib.sha1(path.read_bytes()).hexdigest()
+            content = path.read_bytes()
+            file_hash = hashlib.sha1(content).hexdigest()
             modified = path.stat().st_mtime
             if file_hash in excluded:
                 pack.excluded += 1
                 continue
+            with Image.open(io.BytesIO(content)) as image:
+                if image.width < MIN_WIDTH:
+                    pack.low_resolution += 1
+                    continue
             if file_hash in result:
                 # The oldest copy tells when the image was made
                 result[file_hash].modified = min(result[file_hash].modified, modified)

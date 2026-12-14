@@ -31,7 +31,7 @@ archive has its title and number of the mod, so do not rename it. Add authors to
 
 Every pack in `sources.yaml` has a folder, a game, a setting and a credit. [sources.example.yaml](sources.example.yaml)
 describes all the fields. A portrait is any `Fulllength.png`, the format of Owlcat games. If a portrait is in several
-packs, it is shown once, and the first pack in the list gets the credit.
+packs, it is shown once, and the first pack in the list gets the credit. Images narrower than 400 pixels are skipped.
 
 | Filter | Where it comes from |
 | --- | --- |

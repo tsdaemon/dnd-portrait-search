@@ -241,3 +241,19 @@ def test_annotations_stay_after_the_index_is_built_again(
 def test_get_name(folder: str, expected: str | None) -> None:
     portraits = Counter({PurePath("People (DnD&PF)"): 100, PurePath("Svetlana Leveton"): 3})
     assert _get_name(PurePath(folder), portraits) == expected
+
+
+def test_icons_instead_of_portraits_are_skipped(
+    tmp_path: Path,
+    fantasy: Source,
+    encoder: Encoder,
+    detector: AIDetector,
+    styles: StyleClassifier,
+    make_portrait: MakePortrait,
+) -> None:
+    make_portrait(fantasy.path / "Amiri", RED)
+    icon = make_portrait(fantasy.path / "Kobold", GREEN)
+    Image.new("RGB", (92, 120), GREEN).save(icon)
+    index = build_index([fantasy], encoder, detector, styles, tmp_path / "index")
+    assert [p.name for p in index.portraits] == ["Amiri"]
+    assert (index.packs[0].files, index.packs[0].portraits, index.packs[0].low_resolution) == (2, 1, 1)

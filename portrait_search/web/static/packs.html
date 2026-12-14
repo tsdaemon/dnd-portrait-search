@@ -41,6 +41,7 @@
     const skipped = [
       pack.duplicates && `${pack.duplicates} duplicates`,
       pack.ai_generated && `${pack.ai_generated} AI-generated`,
+      pack.low_resolution && `${pack.low_resolution} too small`,
       pack.excluded && `${pack.excluded} excluded`,
     ].filter(Boolean);
     text.append(

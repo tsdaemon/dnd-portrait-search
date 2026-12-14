@@ -50,6 +50,7 @@ class Pack(BaseModel):
     duplicates: int = 0
     ai_generated: int = 0
     excluded: int = 0
+    low_resolution: int = 0
 
 
 class CatalogPortrait(BaseModel):
