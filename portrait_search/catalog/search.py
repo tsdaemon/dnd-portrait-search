@@ -16,6 +16,7 @@ class Filters(BaseModel):
     setting: Setting | None = None
     style: Style | None = None
     game: str | None = None
+    pack: str | None = None
     tags: set[str] = set()
 
     def match(self, portrait: CatalogPortrait) -> bool:
@@ -23,6 +24,7 @@ class Filters(BaseModel):
             (self.setting is None or portrait.setting == self.setting)
             and (self.style is None or portrait.style == self.style)
             and (not self.game or portrait.game == self.game)
+            and (not self.pack or portrait.source_id == self.pack)
             and self.tags <= portrait.all_tags
         )
 
@@ -45,12 +47,16 @@ class CatalogSearch:
         self.index = index
         self.encoder = encoder
         self.groups = groups or load_tag_groups()
-        self.known_tags = {tag for portrait in index.portraits for tag in portrait.all_tags}
+        self.refresh()
         self.words: dict[tuple[str, ...], list[str]] = {}
         for group in self.groups.values():
             for tag, phrases in group.tags.items():
                 for phrase in phrases:
                     self.words.setdefault(tuple(_get_words(phrase)), []).append(tag)
+
+    def refresh(self) -> None:
+        """Call it after portraits get new tags."""
+        self.known_tags = {tag for portrait in self.index.portraits for tag in portrait.all_tags}
 
     def search(self, text: str, filters: Filters) -> SearchResult:
         text = text.strip()

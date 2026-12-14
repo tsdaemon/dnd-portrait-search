@@ -1,0 +1,216 @@
+import logging
+import signal
+import threading
+import time
+from collections import Counter
+from collections.abc import Callable
+from datetime import UTC, datetime
+from pathlib import Path
+
+import httpx
+from PIL import Image
+
+from portrait_search.animation.comfy import ComfyAnimator
+from portrait_search.catalog.index import PORTRAIT_FILE_NAME, CatalogIndex, load_annotations, save_annotations
+from portrait_search.catalog.tagger import Tagger
+from portrait_search.core.config import Config
+from portrait_search.jobs import Activity, AnimationJob, JobStore
+
+from .engines import Engine, EngineError, EngineSwitch
+
+logger = logging.getLogger(__name__)
+
+# Animations wait until the batch ends, this is about a minute
+TAG_BATCH = 25
+POLL_SECONDS = 2
+REPORT_SECONDS = 10
+# Without work, the video memory is released after this time
+IDLE_SECONDS = 60
+# An engine may crash because of something else on the computer, so the work is tried again
+MAX_CRASHES = 2
+
+TAGGER_PORT = 8766
+VIDEO_PORT = 8189
+
+
+class Worker:
+    """
+    Does all the work for the GPU, one thing at a time. Animations go first, because somebody waits for them, and
+    portraits are tagged in batches in between.
+    """
+
+    def __init__(
+        self,
+        store: JobStore,
+        catalog: Path,
+        animator: ComfyAnimator,
+        tagger: Tagger,
+        use_video: Callable[[], None],
+        use_tagger: Callable[[], None],
+        stop_engine: Callable[[], None],
+    ) -> None:
+        self.store = store
+        self.catalog = catalog
+        self.animator = animator
+        self.tagger = tagger
+        self.use_video = use_video
+        self.use_tagger = use_tagger
+        self.stop_engine = stop_engine
+        self.crashes: Counter[str] = Counter()
+
+    def step(self) -> bool:
+        """Returns if there was anything to do."""
+        if self.store.has_queued():
+            self._animate_queue()
+            return True
+        return self._tag_batch()
+
+    def _animate_queue(self) -> None:
+        self.store.set_activity(Activity.STARTING)
+        try:
+            self.use_video()
+        except EngineError as e:
+            # Waiting does not help, the engine is not set up
+            logger.exception("The video engine did not start")
+            while job := self.store.claim():
+                self.store.fail(job.id, str(e))
+            return
+        self.store.set_activity(Activity.ANIMATING)
+        while job := self.store.claim():
+            if not self._animate(job):
+                return
+
+    def _animate(self, job: AnimationJob) -> bool:
+        """Returns if the engine still works."""
+        logger.info("Animating portrait %s", job.portrait_id)
+        try:
+            with Image.open(self.store.get_input(job.id)) as image:
+                video = self.animator.animate(image, job.prompt, job.seed, job.loop)
+            self.store.finish(job.id, video)
+        except httpx.TransportError as e:
+            logger.exception("The video engine crashed")
+            self.crashes[job.id] += 1
+            if self.crashes[job.id] >= MAX_CRASHES:
+                self.store.fail(job.id, f"The video engine crashed: {e!r}")
+            self.store.return_lost_jobs()
+            # It may also hang, then it has to be stopped
+            self.stop_engine()
+            return False
+        except Exception as e:
+            logger.exception("Could not animate portrait %s", job.portrait_id)
+            self.store.fail(job.id, _describe(e))
+        return True
+
+    def _tag_batch(self) -> bool:
+        if not (self.catalog / "portraits.json").exists():
+            return False
+        index = CatalogIndex.load(self.catalog)
+        annotations = load_annotations(self.catalog)
+        skipped = annotations.keys() | self.store.get_tag_failures().keys()
+        batch = [portrait.id for portrait in index.portraits if portrait.id not in skipped][:TAG_BATCH]
+        if not batch:
+            return False
+
+        self.store.set_activity(Activity.STARTING)
+        try:
+            self.use_tagger()
+        except EngineError as e:
+            logger.exception("The tagging engine did not start")
+            for portrait_id in batch:
+                self.store.add_tag_failure(portrait_id, str(e))
+            return True
+
+        logger.info("Tagging %s portraits", len(batch))
+        started = datetime.now(UTC)
+        tagged = 0
+        for i, portrait_id in enumerate(batch):
+            self.store.set_activity(Activity.TAGGING, done=i, total=len(batch))
+            try:
+                with Image.open(index.originals[portrait_id] / PORTRAIT_FILE_NAME) as image:
+                    annotations[portrait_id] = self.tagger.annotate(image.convert("RGB"))
+                tagged += 1
+            except httpx.TransportError as e:
+                logger.exception("The tagging engine crashed")
+                self.crashes[portrait_id] += 1
+                if self.crashes[portrait_id] >= MAX_CRASHES:
+                    self.store.add_tag_failure(portrait_id, f"The tagging engine crashed: {e!r}")
+                self.stop_engine()
+                break
+            except Exception as e:
+                logger.exception("Could not tag portrait %s", portrait_id)
+                self.store.add_tag_failure(portrait_id, _describe(e))
+        if tagged:
+            save_annotations(annotations, self.catalog)
+            self.store.add_tag_batch(started, tagged)
+        return True
+
+
+def _describe(error: Exception) -> str:
+    return f"{type(error).__name__}: {error}"[:2000]
+
+
+def _report_forever(store: JobStore) -> None:
+    while True:
+        store.report_worker()
+        time.sleep(REPORT_SECONDS)
+
+
+def main() -> None:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    # Stop the engine too when the worker is stopped
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
+
+    config = Config()
+    store = JobStore(config.animations_folder)
+    worker = store.get_worker()
+    if worker and worker.is_alive:
+        raise SystemExit("Another worker is running, or it stopped less than a minute ago")
+    store.return_lost_jobs()
+    store.set_activity(Activity.IDLE)
+    threading.Thread(target=_report_forever, args=(store,), daemon=True).start()
+
+    tagger_url, video_url = f"http://127.0.0.1:{TAGGER_PORT}", f"http://127.0.0.1:{VIDEO_PORT}"
+    logs = config.local_data_folder / "logs"
+    tagger_engine = Engine(
+        name="llama-server",
+        command=("scripts/llama-server.sh", str(TAGGER_PORT)),
+        health_url=f"{tagger_url}/health",
+        log=logs / "llama-server.log",
+    )
+    video_engine = Engine(
+        name="ComfyUI",
+        command=("scripts/comfyui-server.sh", str(VIDEO_PORT)),
+        health_url=f"{video_url}/system_stats",
+        log=logs / "comfyui.log",
+    )
+    engines = EngineSwitch()
+    worker_loop = Worker(
+        store,
+        config.catalog_folder,
+        ComfyAnimator(video_url),
+        Tagger(tagger_url),
+        use_video=lambda: engines.use(video_engine),
+        use_tagger=lambda: engines.use(tagger_engine),
+        stop_engine=engines.stop,
+    )
+    logger.info("Waiting for work")
+    last_work = time.monotonic()
+    try:
+        while True:
+            if worker_loop.step():
+                last_work = time.monotonic()
+                continue
+            store.set_activity(Activity.IDLE)
+            if time.monotonic() - last_work > IDLE_SECONDS:
+                engines.stop()
+            time.sleep(POLL_SECONDS)
+    except KeyboardInterrupt:
+        logger.info("Stopping")
+    finally:
+        engines.stop()
+        store.remove_worker()
+
+
+if __name__ == "__main__":
+    main()

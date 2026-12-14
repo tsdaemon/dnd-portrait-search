@@ -1,6 +1,7 @@
 version: '3'
 
-dotenv: ['.env']
+# The first file wins. Put paths of Windows in single quotes, otherwise backslashes are lost
+dotenv: ['.env.local', '.env']
 
 vars:
   MONGO_CONTAINER: crpg-portrait-search-test-mongo
@@ -26,21 +27,20 @@ tasks:
       - cp sources.example.yaml sources.yaml
 
   packs:
-    desc: Unpack new archives from PACKS_FOLDER, then index and tag them
+    desc: Unpack new archives from PACKS_FOLDER and index them, then the worker tags them
     cmds:
       - uv run python -m portrait_search.import_packs
       - task: index
-      - task: tags
 
   index:
     desc: Build the search catalog from the packs in sources.yaml
     cmds:
       - uv run python -m portrait_search.build_catalog
 
-  tags:
-    desc: Tag new portraits with a local vision model (-- --all to tag everything again)
+  worker:
+    desc: Run the worker that tags new portraits and animates them, it frees the GPU when there is no work
     cmds:
-      - scripts/with-llama-server.sh uv run python -m portrait_search.tag_catalog {{.CLI_ARGS}}
+      - uv run python -m portrait_search.worker.worker
 
   web:
     desc: Run the search site on http://127.0.0.1:8765 (PORT=... to change)
@@ -48,22 +48,6 @@ tasks:
       PORT: '{{.PORT | default "8765"}}'
     cmds:
       - uv run uvicorn --factory portrait_search.web.app:create_default_app --host 127.0.0.1 --port {{.PORT}} {{.CLI_ARGS}}
-
-  animator:
-    desc: Build and start the container that animates portraits, it starts again with Docker
-    cmds:
-      - mkdir -p .data/animations
-      - docker compose up -d --build animator
-
-  animator:logs:
-    desc: Follow the log of the animator
-    cmds:
-      - docker compose logs -f animator
-
-  animator:stop:
-    desc: Stop the animator
-    cmds:
-      - docker compose stop animator
 
   test:
     desc: Run tests, except for those that need MongoDB

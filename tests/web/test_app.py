@@ -5,9 +5,10 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from portrait_search.animation.jobs import AnimationJobs
-from portrait_search.catalog.entities import CatalogPortrait, Setting, Style
-from portrait_search.catalog.index import CatalogIndex
+from portrait_search.catalog.entities import CatalogPortrait, Pack, Setting, Style
+from portrait_search.catalog.index import CatalogIndex, save_annotations
+from portrait_search.catalog.tagger import Annotation
+from portrait_search.jobs import Activity, JobStore
 from portrait_search.web.app import create_app
 from tests.catalog.conftest import ColorEncoder
 
@@ -16,6 +17,7 @@ def portrait(id: str, game: str, setting: Setting, style: Style, tags: list[str]
     return CatalogPortrait(
         id=id,
         name=id,
+        source_id=f"pack-{id}",
         source_title="Pack",
         source_url="https://example.com",
         author=None,
@@ -27,12 +29,12 @@ def portrait(id: str, game: str, setting: Setting, style: Style, tags: list[str]
 
 
 @pytest.fixture
-def jobs(tmp_path: Path) -> AnimationJobs:
-    return AnimationJobs(tmp_path / "animations")
+def jobs(tmp_path: Path) -> JobStore:
+    return JobStore(tmp_path / "animations")
 
 
 @pytest.fixture
-def client(tmp_path: Path, jobs: AnimationJobs) -> TestClient:
+def client(tmp_path: Path, jobs: JobStore) -> TestClient:
     portraits = [
         portrait("a", "Kingmaker", Setting.FANTASY, Style.ANIME, ["archer"]),
         portrait("b", "Rogue Trader", Setting.SCIFI, Style.PAINTED, ["tech"]),
@@ -42,8 +44,11 @@ def client(tmp_path: Path, jobs: AnimationJobs) -> TestClient:
     Image.new("RGB", (692, 1024)).save(pack / "Fulllength.png")
     (pack / "Small.png").write_bytes(b"small")
     (pack / "id").write_bytes(b"not a portrait")
+    packs = [
+        Pack(id=f"pack-{p.id}", title=p.id, game=p.game, setting=p.setting, files=2, portraits=1) for p in portraits
+    ]
     vectors = np.array([[1, 0, 0], [0, 1, 0]], dtype=np.float32)
-    index = CatalogIndex("color", portraits, vectors, originals={"a": pack, "b": tmp_path / "deleted"})
+    index = CatalogIndex("color", portraits, vectors, originals={"a": pack, "b": tmp_path / "deleted"}, packs=packs)
     return TestClient(create_app(index, ColorEncoder(), jobs, tmp_path))
 
 
@@ -57,6 +62,7 @@ def test_search(client: TestClient) -> None:
     assert search(q="red", style="anime") == ([], ["a"])
     assert search() == (["a", "b"], [])
     assert search(tag="archer") == (["a"], [])
+    assert search(pack="pack-b") == (["b"], [])
     assert client.get("/api/search", params={"setting": "western"}).status_code == 422
 
 
@@ -83,7 +89,7 @@ def test_portrait_page_with_available_sizes(client: TestClient) -> None:
     assert client.get("/api/portraits/unknown").status_code == 404
 
 
-def test_animations(client: TestClient, jobs: AnimationJobs) -> None:
+def test_animations(client: TestClient, jobs: JobStore) -> None:
     # WHEN two animations are requested, with and without a prompt
     for request in ({"prompt": "the cloak moves", "loop": False}, {}):
         assert client.post("/api/portraits/a/animations", json=request).status_code == 202
@@ -99,11 +105,11 @@ def test_animations(client: TestClient, jobs: AnimationJobs) -> None:
         assert job
         jobs.finish(job.id, b"video") if job.request else jobs.fail(job.id, "Out of memory")
     queue = client.get("/api/animations").json()
-    assert [(j["job"]["status"], j["job"]["error"]) for j in queue["jobs"]] == [
+    assert [(j["job"]["status"], j["job"]["error"]) for j in queue] == [
         ("failed", "Out of memory"),
         ("done", None),
     ]
-    assert queue["jobs"][0]["portrait"]["id"] == "a"
+    assert queue[0]["portrait"]["id"] == "a"
     assert client.get(f"/animations/{with_prompt['id']}").content == b"video"
 
     # THEN the failed one can be retried, and not the finished one
@@ -119,4 +125,36 @@ def test_animations(client: TestClient, jobs: AnimationJobs) -> None:
 
     # THEN a portrait without the original can not be animated
     assert client.post("/api/portraits/b/animations", json={}).status_code == 404
-    assert "animations" in client.get("/animations").text
+
+
+def test_progress(client: TestClient, jobs: JobStore, tmp_path: Path) -> None:
+    progress = client.get("/api/progress").json()
+    assert (progress["is_worker_alive"], progress["worker"]) == (False, None)
+    assert (progress["tags"]["tagged"], progress["tags"]["total"]) == (0, 2)
+
+    # WHEN the worker tags one portrait, fails with another one, and there is an animation in the queue
+    jobs.set_activity(Activity.TAGGING, done=1, total=2)
+    save_annotations({"a": Annotation(description="An elf", tags={"race": ["elf"]})}, tmp_path)
+    jobs.add_tag_failure("b", "Broken file")
+    client.post("/api/portraits/a/animations", json={})
+
+    # THEN the site sees it without a restart
+    progress = client.get("/api/progress").json()
+    assert progress["is_worker_alive"] and progress["worker"]["activity"] == "tagging"
+    assert progress["tags"]["tagged"] == 1
+    assert [(f["portrait"]["id"], f["error"]) for f in progress["tags"]["failures"]] == [("b", "Broken file")]
+    assert progress["animations"]["queued"] == 1
+    assert [p["id"] for p in client.get("/api/search", params={"tag": "elf"}).json()["exact"]] == ["a"]
+
+    assert client.post("/api/tags/retry").status_code == 202
+    save_annotations({}, tmp_path)
+    assert client.get("/api/progress").json()["tags"]["tagged"] == 0
+    assert client.get("/api/progress").json()["tags"]["failures"] == []
+
+
+def test_packs_and_pages(client: TestClient) -> None:
+    packs = client.get("/api/packs").json()
+    assert [(p["pack"]["id"], p["samples"], p["tagged"]) for p in packs] == [("pack-a", ["a"], 0), ("pack-b", ["b"], 0)]
+    for page in ("/packs", "/jobs", "/animations", "/static/common.css"):
+        assert client.get(page).status_code == 200
+    assert client.get("/unknown").status_code == 422

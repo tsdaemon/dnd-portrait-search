@@ -29,7 +29,16 @@ CREATE TABLE IF NOT EXISTS jobs (
 );
 CREATE INDEX IF NOT EXISTS jobs_by_portrait ON jobs (portrait_id, created);
 CREATE INDEX IF NOT EXISTS jobs_by_status ON jobs (status, created);
-CREATE TABLE IF NOT EXISTS worker (id INTEGER PRIMARY KEY CHECK (id = 1), seen TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS worker_state (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    seen TEXT NOT NULL,
+    activity TEXT NOT NULL,
+    since TEXT NOT NULL,
+    done INTEGER NOT NULL,
+    total INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS tag_batches (started TEXT NOT NULL, finished TEXT NOT NULL, portraits INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS tag_failures (portrait_id TEXT PRIMARY KEY, error TEXT NOT NULL, created TEXT NOT NULL);
 """
 
 
@@ -38,6 +47,26 @@ class JobStatus(StrEnum):
     RUNNING = "running"
     DONE = "done"
     FAILED = "failed"
+
+
+class Activity(StrEnum):
+    IDLE = "idle"
+    STARTING = "starting"
+    ANIMATING = "animating"
+    TAGGING = "tagging"
+
+
+class WorkerState(BaseModel):
+    seen: datetime
+    activity: Activity
+    since: datetime
+    # Progress of the current batch of portraits
+    done: int
+    total: int
+
+    @property
+    def is_alive(self) -> bool:
+        return datetime.now(UTC) - self.seen < WORKER_TIMEOUT
 
 
 class AnimationJob(BaseModel):
@@ -57,10 +86,10 @@ class AnimationJob(BaseModel):
     finished: datetime | None = None
 
 
-class AnimationJobs:
+class JobStore:
     """
-    The queue and the history of animations: one table in SQLite, and videos next to it.
-    The site adds jobs, and the worker in its own container takes them one by one.
+    Work for the GPU and its history, in SQLite. The site adds animations to the queue, and the only worker takes them
+    one by one, and tags portraits in batches in between. Videos are files next to the database.
     """
 
     def __init__(self, folder: Path) -> None:
@@ -85,7 +114,7 @@ class AnimationJobs:
             seed=seed,
             created=datetime.now(UTC),
         )
-        # The worker does not see folders of packs, so it gets a copy. It stays until the video is ready, for retries
+        # A copy, because the pack may be moved or deleted before the job starts. It stays until the video is ready
         path = self.get_input(job.id)
         path.parent.mkdir(exist_ok=True)
         shutil.copyfile(original, path)
@@ -160,13 +189,59 @@ class AnimationJobs:
         return True
 
     def report_worker(self) -> None:
+        """Tells that the worker is alive."""
         with self._connect() as connection:
-            connection.execute("INSERT OR REPLACE INTO worker (id, seen) VALUES (1, ?)", (_now(),))
+            connection.execute("UPDATE worker_state SET seen = ?", (_now(),))
 
-    def is_worker_alive(self) -> bool:
+    def set_activity(self, activity: Activity, done: int = 0, total: int = 0) -> None:
         with self._connect() as connection:
-            row = connection.execute("SELECT seen FROM worker").fetchone()
-        return bool(row) and datetime.now(UTC) - datetime.fromisoformat(row["seen"]) < WORKER_TIMEOUT
+            connection.execute(
+                "INSERT INTO worker_state (id, seen, activity, since, done, total) VALUES (1, :now, :activity, :now, "
+                ":done, :total) ON CONFLICT (id) DO UPDATE SET seen = :now, done = :done, total = :total, "
+                "since = CASE WHEN activity = :activity THEN since ELSE :now END, activity = :activity",
+                {"now": _now(), "activity": activity.value, "done": done, "total": total},
+            )
+
+    def remove_worker(self) -> None:
+        with self._connect() as connection:
+            connection.execute("DELETE FROM worker_state")
+
+    def get_worker(self) -> WorkerState | None:
+        with self._connect() as connection:
+            row = connection.execute("SELECT seen, activity, since, done, total FROM worker_state").fetchone()
+        return WorkerState.model_validate(dict(row)) if row else None
+
+    def has_queued(self) -> bool:
+        with self._connect() as connection:
+            return bool(connection.execute("SELECT 1 FROM jobs WHERE status = 'queued' LIMIT 1").fetchone())
+
+    def add_tag_batch(self, started: datetime, portraits: int) -> None:
+        with self._connect() as connection:
+            connection.execute("INSERT INTO tag_batches VALUES (?, ?, ?)", (started.isoformat(), _now(), portraits))
+
+    def get_seconds_per_portrait(self) -> float | None:
+        """Returns how long it took to tag a portrait in the last batches."""
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT * FROM tag_batches ORDER BY finished DESC LIMIT ?", (DURATION_SAMPLE,)
+            ).fetchall()
+        portraits = sum(row["portraits"] for row in rows)
+        seconds = sum(_get_seconds(row) for row in rows)
+        return seconds / portraits if portraits else None
+
+    def add_tag_failure(self, portrait_id: str, error: str) -> None:
+        with self._connect() as connection:
+            connection.execute("INSERT OR REPLACE INTO tag_failures VALUES (?, ?, ?)", (portrait_id, error, _now()))
+
+    def get_tag_failures(self) -> dict[str, str]:
+        """Returns errors by portrait. These portraits are not tagged again until the failures are cleared."""
+        with self._connect() as connection:
+            rows = connection.execute("SELECT portrait_id, error FROM tag_failures").fetchall()
+        return {row["portrait_id"]: row["error"] for row in rows}
+
+    def clear_tag_failures(self) -> None:
+        with self._connect() as connection:
+            connection.execute("DELETE FROM tag_failures")
 
     def return_lost_jobs(self) -> None:
         """There is only one worker, so when it starts, nobody is working on running jobs."""
@@ -181,10 +256,7 @@ class AnimationJobs:
                 "ORDER BY finished DESC LIMIT ?",
                 (DURATION_SAMPLE,),
             ).fetchall()
-        durations = sorted(
-            (datetime.fromisoformat(row["finished"]) - datetime.fromisoformat(row["started"])).total_seconds()
-            for row in rows
-        )
+        durations = sorted(_get_seconds(row) for row in rows)
         return durations[len(durations) // 2] if durations else None
 
     @contextmanager
@@ -202,3 +274,7 @@ class AnimationJobs:
 
 def _now() -> str:
     return datetime.now(UTC).isoformat()
+
+
+def _get_seconds(row: sqlite3.Row) -> float:
+    return (datetime.fromisoformat(row["finished"]) - datetime.fromisoformat(row["started"])).total_seconds()

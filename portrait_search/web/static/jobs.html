@@ -1,0 +1,184 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Jobs – CRPG portraits</title>
+<link rel="stylesheet" href="/static/common.css">
+<style>
+  .panel { display: grid; gap: 10px; padding: 16px 18px; margin-bottom: 14px; background: var(--surface);
+    border: 1px solid var(--line); border-radius: 8px; }
+  .panel h2 { margin: 0; }
+  .row { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 16px; align-items: baseline; }
+  ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+  .job { display: grid; grid-template-columns: 52px 1fr auto; gap: 14px; align-items: center;
+    padding: 10px 14px 10px 10px; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; }
+  .job img { display: block; width: 52px; aspect-ratio: 692 / 1024; object-fit: cover; border-radius: 4px;
+    background: var(--line); }
+  .job p { margin: 0; font-size: .9rem; overflow-wrap: anywhere; }
+  .name { font-weight: 600; }
+  .actions { display: flex; flex-wrap: wrap; gap: 6px; justify-content: end; }
+</style>
+</head>
+<body>
+<main>
+  <nav>
+    <a href="/">Search</a>
+    <a href="/packs">Packs</a>
+    <a href="/animations">Animations</a>
+    <a href="/jobs">Jobs</a>
+  </nav>
+  <h1>Jobs</h1>
+  <p class="muted" id="summary" role="status"></p>
+  <p class="error" id="stopped" hidden>The worker is not running, so nothing is being done. Start it with "task worker".</p>
+  <h2>Now</h2>
+  <div class="panel">
+    <div class="row"><strong id="activity"></strong><span class="muted" id="activity-time"></span></div>
+    <progress id="activity-progress" hidden aria-label="Current work"></progress>
+  </div>
+  <div class="panel">
+    <div class="row"><h2>Tags</h2><span class="muted" id="tags-text"></span></div>
+    <progress id="tags-progress" aria-label="Tagged portraits"></progress>
+  </div>
+  <div class="panel">
+    <div class="row"><h2>Animations</h2><span class="muted" id="animations-text"></span></div>
+    <progress id="animations-progress" aria-label="Finished animations"></progress>
+  </div>
+  <section id="queue-section" hidden><h2>Animation queue</h2><ul id="queue"></ul></section>
+  <section id="failures-section" hidden>
+    <h2>Portraits without tags because of errors</h2>
+    <p><button class="plain" id="retry-tags">Try all again</button></p>
+    <ul id="failures"></ul>
+  </section>
+</main>
+<script src="/static/common.js"></script>
+<script>
+  const ACTIVITIES = {
+    idle: "Waiting for work, the GPU is free",
+    starting: "Loading a model",
+    animating: "Making animations",
+    tagging: "Tagging portraits",
+  };
+  const STATUSES = { queued: "In the queue", running: "In progress", failed: "Failed" };
+
+  function portraitItem(portrait, portraitId) {
+    const item = element("li", "job");
+    const image = element("img");
+    image.alt = "";
+    if (portrait) image.src = `/thumbnails/${portraitId}.webp`;
+    const text = element("div");
+    const link = element("a", "name", portrait ? portrait.name ?? "Unnamed portrait" : "Portrait is not in the catalog");
+    if (portrait) link.href = `/portrait/${portraitId}`;
+    text.append(link);
+    item.append(image, text);
+    return [item, text];
+  }
+
+  function action(text, method, url) {
+    const button = element("button", "plain", text);
+    button.addEventListener("click", async () => {
+      button.disabled = true;
+      await fetch(url, { method }).catch(() => null);
+      update();
+    });
+    return button;
+  }
+
+  function queueItem({ job, portrait }, usual) {
+    const [item, text] = portraitItem(portrait, job.portrait_id);
+    const request = `${job.request || "Movement chosen by tags"} (${job.loop ? "seamless loop" : "free movement"})`;
+    const elapsed = secondsBetween(job.started, Date.now());
+    const time = job.status === "running"
+      ? `${formatDuration(elapsed)}${usual ? ` of about ${formatDuration(usual)}` : ""}`
+      : `added ${new Date(job.created).toLocaleString()}`;
+    text.append(element("p", "", request), element("p", "muted", `${STATUSES[job.status]}, ${time}`));
+    if (job.status === "running" && usual) {
+      const bar = element("progress");
+      bar.max = usual;
+      bar.value = Math.min(elapsed, usual * 0.97);
+      text.append(bar);
+    }
+    if (job.error) text.append(element("p", "error", job.error));
+    const actions = element("div", "actions");
+    const url = `/api/animations/${job.id}`;
+    if (job.status === "failed") actions.append(action("Retry", "POST", `${url}/retry`), action("Delete", "DELETE", url));
+    if (job.status === "queued") actions.append(action("Cancel", "DELETE", url));
+    item.append(actions);
+    return item;
+  }
+
+  function setProgress(id, value, total) {
+    byId(id).max = total || 1;
+    byId(id).value = value;
+  }
+
+  function show({ worker, is_worker_alive: isAlive, animations, tags }, jobs) {
+    const waiting = animations.queued + animations.running;
+    const untagged = tags.total - tags.tagged - tags.failures.length;
+    byId("stopped").hidden = isAlive;
+
+    const left = waiting * (animations.usual_seconds ?? 0) + untagged * (tags.usual_seconds ?? 0);
+    byId("summary").textContent = waiting + untagged
+      ? `Left: ${waiting} animations, ${untagged} portraits to tag${left ? `, about ${formatDuration(left)}` : ""}`
+      : "Everything is done";
+
+    const activity = isAlive ? worker.activity : null;
+    byId("activity").textContent = activity ? ACTIVITIES[activity] : "The worker is stopped";
+    byId("activity-time").textContent = activity && activity !== "idle"
+      ? formatDuration(secondsBetween(worker.since, Date.now())) : "";
+    const hasBatch = activity === "tagging" && worker.total > 0;
+    byId("activity-progress").hidden = !hasBatch;
+    if (hasBatch) {
+      setProgress("activity-progress", worker.done, worker.total);
+      byId("activity").textContent += `: ${worker.done} of ${worker.total} in this batch`;
+    }
+
+    setProgress("tags-progress", tags.tagged, tags.total);
+    byId("tags-text").textContent = `${tags.tagged} of ${tags.total}`
+      + (tags.usual_seconds ? `, ${tags.usual_seconds.toFixed(1)} s per portrait` : "");
+    setProgress("animations-progress", animations.done, animations.done + waiting + animations.failed);
+    byId("animations-text").textContent = [
+      `${animations.done} ready`,
+      waiting && `${waiting} waiting`,
+      animations.failed && `${animations.failed} failed`,
+      animations.usual_seconds && `about ${formatDuration(animations.usual_seconds)} each`,
+    ].filter(Boolean).join(", ");
+
+    // The running one is first, then the queue in its order, then failed ones
+    const order = { running: 0, queued: 1, failed: 2 };
+    const queue = jobs.filter(({ job }) => job.status !== "done");
+    queue.sort((a, b) => order[a.job.status] - order[b.job.status] || a.job.created.localeCompare(b.job.created));
+    byId("queue-section").hidden = !queue.length;
+    byId("queue").replaceChildren(...queue.map(item => queueItem(item, animations.usual_seconds)));
+
+    byId("failures-section").hidden = !tags.failures.length;
+    byId("failures").replaceChildren(...tags.failures.map(({ portrait, error }) => {
+      const [item, text] = portraitItem(portrait, portrait.id);
+      text.append(element("p", "error", error));
+      return item;
+    }));
+  }
+
+  async function get(url) {
+    const response = await fetch(url);
+    if (!response.ok) throw new Error(response.status);
+    return response.json();
+  }
+
+  async function update() {
+    try {
+      show(...await Promise.all([get("/api/progress"), get("/api/animations")]));
+    } catch {
+      byId("summary").textContent = "The site does not answer, trying again…";
+    }
+  }
+
+  byId("retry-tags").addEventListener("click", async () => {
+    await fetch("/api/tags/retry", { method: "POST" }).catch(() => null);
+    update();
+  });
+  update();
+  setInterval(() => { if (!document.hidden) update(); }, 2000);
+</script>
+</body>
+</html>

@@ -28,6 +28,7 @@ def portrait(id: str, tags: dict[str, list[str]], setting: Setting = Setting.FAN
     return CatalogPortrait(
         id=id,
         name=None,
+        source_id="",
         source_title="",
         source_url=None,
         author=None,
@@ -41,7 +42,7 @@ def portrait(id: str, tags: dict[str, list[str]], setting: Setting = Setting.FAN
 def make_search(portraits: list[CatalogPortrait], similarities: list[float]) -> tuple[CatalogSearch, RecordingEncoder]:
     vectors = np.array([[s, 0] for s in similarities], dtype=np.float32)
     encoder = RecordingEncoder()
-    return CatalogSearch(CatalogIndex("", portraits, vectors, {}), encoder), encoder
+    return CatalogSearch(CatalogIndex("", portraits, vectors, {}, []), encoder), encoder
 
 
 @pytest.mark.parametrize(

@@ -12,6 +12,7 @@ def make_portrait(tags: dict[str, list[str]]) -> CatalogPortrait:
     return CatalogPortrait(
         id="",
         name=None,
+        source_id="",
         source_title="",
         source_url=None,
         author=None,

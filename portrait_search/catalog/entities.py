@@ -34,11 +34,30 @@ class Source(BaseModel):
     not_ai: set[str] = Field(default_factory=set)
 
 
+class Pack(BaseModel):
+    """What is known about a source after indexing."""
+
+    id: str
+    title: str
+    game: str
+    setting: Setting
+    url: str | None = None
+    author: str | None = None
+    style: Style | None = None
+    # Portraits found in the folder, and what happened to them
+    files: int = 0
+    portraits: int = 0
+    duplicates: int = 0
+    ai_generated: int = 0
+    excluded: int = 0
+
+
 class CatalogPortrait(BaseModel):
     """Portrait metadata. Must not contain local paths, it is served to the browser as is."""
 
     id: str
     name: str | None
+    source_id: str
     source_title: str
     source_url: str | None
     author: str | None

@@ -4,22 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>CRPG portrait</title>
+<link rel="stylesheet" href="/static/common.css">
 <style>
-  :root {
-    color-scheme: light dark;
-    --bg: light-dark(#f2f3f1, #16191b);
-    --text: light-dark(#1b2022, #e6e9e7);
-    --muted: light-dark(#5b6569, #9aa5a8);
-    --line: light-dark(#d3d8d6, #343b3f);
-    --surface: light-dark(#ffffff, #202528);
-    --accent: light-dark(#0f6b62, #62c9bb);
-    --on-accent: light-dark(#ffffff, #10201e);
-  }
-  * { box-sizing: border-box; }
-  body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.45 system-ui, sans-serif; }
-  main { max-width: 1240px; margin: 0 auto; padding: 20px; }
-  a { color: var(--accent); }
-  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   h1 { font-size: 1.5rem; margin: 0 0 4px; overflow-wrap: anywhere; }
   .muted { color: var(--muted); margin: 0; overflow-wrap: anywhere; }
   #view { display: flex; flex-wrap: wrap; gap: 28px; align-items: flex-start; margin-top: 16px; }
@@ -48,6 +34,12 @@
 </head>
 <body>
 <main>
+  <nav>
+    <a href="/">Search</a>
+    <a href="/packs">Packs</a>
+    <a href="/animations">Animations</a>
+    <a href="/jobs">Jobs</a>
+  </nav>
   <a id="back" href="/">Back to search</a>
   <p id="status" class="muted" role="status"></p>
   <div id="view" hidden>
@@ -63,7 +55,7 @@
         <button>Animate</button>
         <label><input type="checkbox" name="loop" checked> Seamless loop, with less movement</label>
       </form>
-      <p class="muted"><span id="animation-status" role="status"></span> <a href="/animations">All animations</a></p>
+      <p class="muted"><span id="animation-status" role="status"></span> <a href="/jobs">All jobs</a></p>
       <div id="smaller"></div>
     </div>
   </div>
@@ -72,9 +64,9 @@
     <div id="videos"></div>
   </section>
 </main>
+<script src="/static/common.js"></script>
 <script>
   const id = location.pathname.split("/").pop();
-  const byId = name => document.getElementById(name);
   const LABELS = { full: "Full length", medium: "Medium", small: "Small" };
 
   if (document.referrer.startsWith(`${location.origin}/?`)) byId("back").href = document.referrer;
@@ -194,6 +186,9 @@
       byId("credit").append(portrait.source_title);
     }
     if (portrait.author) byId("credit").append(` by ${portrait.author}`);
+    const pack = element("a", "", "More from this pack");
+    pack.href = `/?pack=${encodeURIComponent(portrait.source_id)}`;
+    byId("credit").append(" · ", pack);
     byId("description").textContent = portrait.description ?? "";
     for (const tag of new Set(Object.values(portrait.tags).flat())) {
       if (["none", "hidden", "unclear"].includes(tag)) continue;

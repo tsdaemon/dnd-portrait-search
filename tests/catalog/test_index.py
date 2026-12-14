@@ -77,6 +77,7 @@ def test_search_cutoff(similarities: list[float], expected: list[str]) -> None:
         CatalogPortrait(
             id=str(i),
             name=None,
+            source_id="",
             source_title="",
             source_url=None,
             author=None,
@@ -86,7 +87,7 @@ def test_search_cutoff(similarities: list[float], expected: list[str]) -> None:
         )
         for i in range(len(similarities))
     ]
-    index = CatalogIndex("", portraits, np.array(similarities, dtype=np.float32)[:, None], originals={})
+    index = CatalogIndex("", portraits, np.array(similarities, dtype=np.float32)[:, None], originals={}, packs=[])
     assert [p.id for p in index.get_similar(np.ones(1, dtype=np.float32))] == expected
 
 

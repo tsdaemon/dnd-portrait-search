@@ -3,7 +3,8 @@
 # in English and Ukrainian. A phrase of several words matches the beginnings of words in a row.
 # Latin beginnings of up to three letters only match whole words and plurals. A word may mean several tags.
 # Groups without a question are not asked from the model: colors are counted from pixels.
-# After changing tags run `task tags -- --all`, changing only the words needs no new tags.
+# After changing tags delete .data/catalog/annotations.json, then the worker tags all portraits again. Changing only
+# the words needs no new tags.
 gender:
   multiple: false
   question: Gender of the main character

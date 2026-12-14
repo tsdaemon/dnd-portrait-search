@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Packs – CRPG portraits</title>
+<link rel="stylesheet" href="/static/common.css">
+<style>
+  .pack { display: grid; grid-template-columns: minmax(260px, 1fr) minmax(0, 1.3fr); gap: 12px 28px;
+    padding: 20px 0; border-top: 1px solid var(--line); }
+  .pack h2 { margin: 0 0 4px; overflow-wrap: anywhere; }
+  .pack p { margin: 0 0 4px; }
+  .samples { display: grid; grid-template-columns: repeat(6, 1fr); gap: 8px; align-self: center; }
+  .samples img { display: block; width: 100%; aspect-ratio: 692 / 1024; object-fit: cover; border-radius: 4px;
+    background: var(--line); }
+  .links { display: flex; flex-wrap: wrap; gap: 4px 18px; margin-top: 8px; }
+  #packs { margin-top: 18px; }
+  @media (max-width: 720px) { .pack { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<main>
+  <nav>
+    <a href="/">Search</a>
+    <a href="/packs">Packs</a>
+    <a href="/animations">Animations</a>
+    <a href="/jobs">Jobs</a>
+  </nav>
+  <h1>Packs</h1>
+  <p class="muted" id="summary" role="status"></p>
+  <div id="packs"></div>
+</main>
+<script src="/static/common.js"></script>
+<script>
+  const SETTINGS = { fantasy: "Fantasy", scifi: "Sci-fi" };
+
+  function packItem({ pack, tagged, samples }) {
+    const item = element("section", "pack");
+    const text = element("div");
+    const details = [pack.author && `by ${pack.author}`, pack.game, SETTINGS[pack.setting], pack.style];
+    const skipped = [
+      pack.duplicates && `${pack.duplicates} duplicates`,
+      pack.ai_generated && `${pack.ai_generated} AI-generated`,
+      pack.excluded && `${pack.excluded} excluded`,
+    ].filter(Boolean);
+    text.append(
+      element("h2", "", pack.title),
+      element("p", "muted", details.filter(Boolean).join(", ")),
+      element("p", "", `${pack.portraits} portraits${tagged < pack.portraits ? `, ${tagged} tagged` : ""}`),
+    );
+    if (skipped.length) text.append(element("p", "muted", `Skipped from ${pack.files}: ${skipped.join(", ")}`));
+    const links = element("div", "links");
+    const show = element("a", "", "Show portraits");
+    show.href = `/?pack=${encodeURIComponent(pack.id)}`;
+    links.append(show);
+    if (pack.url) {
+      const source = element("a", "", "Page of the pack");
+      Object.assign(source, { href: pack.url, target: "_blank", rel: "noopener" });
+      links.append(source);
+    } else {
+      links.append(element("span", "muted", "No link to the original"));
+    }
+    text.append(links);
+    const images = element("a", "samples");
+    images.href = show.href;
+    images.setAttribute("aria-label", `Portraits from ${pack.title}`);
+    for (const id of samples) {
+      const image = element("img");
+      Object.assign(image, { src: `/thumbnails/${id}.webp`, alt: "", loading: "lazy" });
+      images.append(image);
+    }
+    item.append(text, images);
+    return item;
+  }
+
+  fetch("/api/packs").then(response => response.json()).then(packs => {
+    const total = packs.reduce((sum, { pack }) => sum + pack.portraits, 0);
+    byId("summary").textContent = `${packs.length} packs, ${total} unique portraits`;
+    packs.sort((a, b) => b.pack.portraits - a.pack.portraits);
+    byId("packs").replaceChildren(...packs.map(packItem));
+  }).catch(() => {
+    byId("summary").textContent = "Could not load the packs. Check that the site is running and reload the page.";
+  });
+</script>
+</body>
+</html>
