@@ -1,11 +1,14 @@
+import io
 import json
 
 import httpx
 import pytest
 from PIL import Image
 
-from portrait_search.animation.comfy import AnimationError, ComfyAnimator, get_prompt, get_size, get_workflow
 from portrait_search.catalog.entities import CatalogPortrait, Setting, Style
+from portrait_search.generation import editing
+from portrait_search.generation.animation import animate, get_prompt, get_size, get_workflow
+from portrait_search.generation.comfy import ComfyClient, GenerationError
 
 
 def make_portrait(tags: dict[str, list[str]]) -> CatalogPortrait:
@@ -46,7 +49,13 @@ def test_workflow_links_exist() -> None:
     assert "end_image" not in get_workflow("image.png", "prompt", (480, 720), seed=1, loop=False)["video"]["inputs"]
 
 
-def make_animator(history: dict) -> ComfyAnimator:
+def test_edit_workflow_links_exist() -> None:
+    workflow = editing.get_workflow("image.png", "prompt", seed=1)
+    links = [v[0] for node in workflow.values() for v in node["inputs"].values() if isinstance(v, list)]
+    assert links and set(links) <= set(workflow)
+
+
+def make_client(history: dict, content: bytes) -> ComfyClient:
     def answer(request: httpx.Request) -> httpx.Response:
         match request.url.path:
             case "/upload/image":
@@ -57,16 +66,27 @@ def make_animator(history: dict) -> ComfyAnimator:
             case "/history/1":
                 return httpx.Response(200, json={"1": history})
             case _:
-                return httpx.Response(200, content=b"video " + request.url.params["filename"].encode())
+                return httpx.Response(200, content=content)
 
-    animator = ComfyAnimator("http://test")
-    animator.client = httpx.Client(base_url="http://test", transport=httpx.MockTransport(answer))
-    return animator
+    client = ComfyClient("http://test")
+    client.client = httpx.Client(base_url="http://test", transport=httpx.MockTransport(answer))
+    return client
+
+
+HISTORY = {"outputs": {"save": {"images": [{"filename": "a", "subfolder": "portraits", "type": "output"}]}}}
 
 
 def test_animate() -> None:
-    file = {"filename": "a.mp4", "subfolder": "portraits", "type": "output"}
     image = Image.new("RGB", (692, 1024))
-    assert make_animator({"outputs": {"save": {"images": [file]}}}).animate(image, "prompt") == b"video a.mp4"
-    with pytest.raises(AnimationError, match="out of memory"):
-        make_animator({"outputs": {}, "status": {"messages": "out of memory"}}).animate(image, "prompt")
+    assert animate(make_client(HISTORY, b"video"), image, "prompt", seed=1, loop=False) == b"video"
+    with pytest.raises(GenerationError, match="out of memory"):
+        history = {"outputs": {}, "status": {"messages": "out of memory"}}
+        animate(make_client(history, b""), image, "prompt", seed=1, loop=False)
+
+
+def test_edit_returns_the_same_size() -> None:
+    generated = io.BytesIO()
+    Image.new("RGB", (832, 1248), (200, 0, 0)).save(generated, "PNG")
+    result = editing.edit(make_client(HISTORY, generated.getvalue()), Image.new("RGB", (692, 1024)), "red", seed=1)
+    assert Image.open(io.BytesIO(result)).size == (692, 1024)
+    assert editing.get_prompt("Make it red.").startswith("Make it red. Keep everything else")

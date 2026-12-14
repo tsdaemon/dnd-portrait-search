@@ -25,7 +25,7 @@
   <nav>
     <a href="/">Search</a>
     <a href="/packs">Packs</a>
-    <a href="/animations">Animations</a>
+    <a href="/gallery">Gallery</a>
     <a href="/jobs">Jobs</a>
   </nav>
   <h1>Jobs</h1>
@@ -41,10 +41,10 @@
     <progress id="tags-progress" aria-label="Tagged portraits"></progress>
   </div>
   <div class="panel">
-    <div class="row"><h2>Animations</h2><span class="muted" id="animations-text"></span></div>
-    <progress id="animations-progress" aria-label="Finished animations"></progress>
+    <div class="row"><h2>Changes and animations</h2><span class="muted" id="jobs-text"></span></div>
+    <progress id="jobs-progress" aria-label="Finished changes and animations"></progress>
   </div>
-  <section id="queue-section" hidden><h2>Animation queue</h2><ul id="queue"></ul></section>
+  <section id="queue-section" hidden><h2>Queue</h2><ul id="queue"></ul></section>
   <section id="failures-section" hidden>
     <h2>Portraits without tags because of errors</h2>
     <p><button class="plain" id="retry-tags">Try all again</button></p>
@@ -56,7 +56,8 @@
   const ACTIVITIES = {
     idle: "Waiting for work, the GPU is free",
     starting: "Loading a model",
-    animating: "Making animations",
+    animating: "Animating a portrait",
+    editing: "Changing a portrait",
     tagging: "Tagging portraits",
   };
   const STATUSES = { queued: "In the queue", running: "In progress", failed: "Failed" };
@@ -86,7 +87,8 @@
 
   function queueItem({ job, portrait }, usual) {
     const [item, text] = portraitItem(portrait, job.portrait_id);
-    const request = `${job.request || "Movement chosen by tags"} (${job.loop ? "seamless loop" : "free movement"})`;
+    const kind = job.kind === "edit" ? "Change" : job.loop ? "Animation, seamless loop" : "Animation";
+    const request = `${kind}: ${job.request || "movement chosen by tags"}`;
     const elapsed = secondsBetween(job.started, Date.now());
     const time = job.status === "running"
       ? `${formatDuration(elapsed)}${usual ? ` of about ${formatDuration(usual)}` : ""}`
@@ -100,7 +102,7 @@
     }
     if (job.error) text.append(element("p", "error", job.error));
     const actions = element("div", "actions");
-    const url = `/api/animations/${job.id}`;
+    const url = `/api/jobs/${job.id}`;
     if (job.status === "failed") actions.append(action("Retry", "POST", `${url}/retry`), action("Delete", "DELETE", url));
     if (job.status === "queued") actions.append(action("Cancel", "DELETE", url));
     item.append(actions);
@@ -112,14 +114,14 @@
     byId(id).value = value;
   }
 
-  function show({ worker, is_worker_alive: isAlive, animations, tags }, jobs) {
-    const waiting = animations.queued + animations.running;
+  function show({ worker, is_worker_alive: isAlive, jobs: counts, tags }, jobs) {
+    const waiting = counts.queued + counts.running;
     const untagged = tags.total - tags.tagged - tags.failures.length;
     byId("stopped").hidden = isAlive;
 
-    const left = waiting * (animations.usual_seconds ?? 0) + untagged * (tags.usual_seconds ?? 0);
+    const left = counts.left_seconds + untagged * (tags.usual_seconds ?? 0);
     byId("summary").textContent = waiting + untagged
-      ? `Left: ${waiting} animations, ${untagged} portraits to tag${left ? `, about ${formatDuration(left)}` : ""}`
+      ? `Left: ${waiting} changes and animations, ${untagged} portraits to tag${left ? `, about ${formatDuration(left)}` : ""}`
       : "Everything is done";
 
     const activity = isAlive ? worker.activity : null;
@@ -136,12 +138,13 @@
     setProgress("tags-progress", tags.tagged, tags.total);
     byId("tags-text").textContent = `${tags.tagged} of ${tags.total}`
       + (tags.usual_seconds ? `, ${tags.usual_seconds.toFixed(1)} s per portrait` : "");
-    setProgress("animations-progress", animations.done, animations.done + waiting + animations.failed);
-    byId("animations-text").textContent = [
-      `${animations.done} ready`,
+    setProgress("jobs-progress", counts.done, counts.done + waiting + counts.failed);
+    byId("jobs-text").textContent = [
+      `${counts.done} ready`,
       waiting && `${waiting} waiting`,
-      animations.failed && `${animations.failed} failed`,
-      animations.usual_seconds && `about ${formatDuration(animations.usual_seconds)} each`,
+      counts.failed && `${counts.failed} failed`,
+      counts.usual_seconds.edit && `about ${formatDuration(counts.usual_seconds.edit)} for a change`,
+      counts.usual_seconds.animation && `${formatDuration(counts.usual_seconds.animation)} for an animation`,
     ].filter(Boolean).join(", ");
 
     // The running one is first, then the queue in its order, then failed ones
@@ -149,7 +152,7 @@
     const queue = jobs.filter(({ job }) => job.status !== "done");
     queue.sort((a, b) => order[a.job.status] - order[b.job.status] || a.job.created.localeCompare(b.job.created));
     byId("queue-section").hidden = !queue.length;
-    byId("queue").replaceChildren(...queue.map(item => queueItem(item, animations.usual_seconds)));
+    byId("queue").replaceChildren(...queue.map(item => queueItem(item, counts.usual_seconds[item.job.kind])));
 
     byId("failures-section").hidden = !tags.failures.length;
     byId("failures").replaceChildren(...tags.failures.map(({ portrait, error }) => {
@@ -167,7 +170,7 @@
 
   async function update() {
     try {
-      show(...await Promise.all([get("/api/progress"), get("/api/animations")]));
+      show(...await Promise.all([get("/api/progress"), get("/api/jobs")]));
     } catch {
       byId("summary").textContent = "The site does not answer, trying again…";
     }

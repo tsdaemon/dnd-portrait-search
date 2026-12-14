@@ -254,6 +254,10 @@ def test_icons_instead_of_portraits_are_skipped(
     make_portrait(fantasy.path / "Amiri", RED)
     icon = make_portrait(fantasy.path / "Kobold", GREEN)
     Image.new("RGB", (92, 120), GREEN).save(icon)
+    # A wide picture with grey bars above and below it
+    wide = Image.new("RGB", (692, 1024), (92, 90, 88))
+    wide.paste(GREEN, (0, 267, 692, 740))
+    wide.save(make_portrait(fantasy.path / "Wide", GREEN))
     index = build_index([fantasy], encoder, detector, styles, tmp_path / "index")
     assert [p.name for p in index.portraits] == ["Amiri"]
-    assert (index.packs[0].files, index.packs[0].portraits, index.packs[0].low_resolution) == (2, 1, 1)
+    assert (index.packs[0].files, index.packs[0].portraits, index.packs[0].low_resolution) == (3, 1, 2)

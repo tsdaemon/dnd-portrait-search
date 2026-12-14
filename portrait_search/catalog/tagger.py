@@ -16,6 +16,10 @@ Then choose tags that agree with your description. Do not choose a tag if you ar
 an empty list is better than a wrong tag, and most lists have one tag or none.
 
 """
+CHECK_PROMPT = """A list of things was guessed for this picture, and many guesses are wrong. For every guess, first
+write what is really there in a few words (for example: a tail, a belt, a chain, a ribbon, nothing), then if the guess
+is correct:
+"""
 MAX_IMAGE_SIZE = (768, 1024)
 
 
@@ -23,12 +27,16 @@ class Annotation(BaseModel):
     description: str
     # Tags by group
     tags: dict[str, list[str]]
+    # Tags that the model was not sure about were removed
+    checked: bool = False
 
 
 class TagGroup(BaseModel):
     # Asked from the vision model. Tags of groups without a question come from elsewhere
     question: str | None = None
     multiple: bool
+    # The model has to look again if these tags are right
+    check: bool = False
     # Tags and beginnings of words that mean them in a query
     tags: dict[str, list[str]]
 
@@ -57,15 +65,48 @@ class Tagger:
         self.groups = {name: group for name, group in groups.items() if group.question}
 
     def annotate(self, image: Image.Image) -> Annotation:
+        # The server only uses the schema to restrict the answer, the model has to see the choices in the prompt
+        questions = "\n".join(
+            f"- {name}: {group.question}. Choose from: {', '.join(group.tags)}" for name, group in self.groups.items()
+        )
+        answer = self._ask(image, PROMPT + questions, get_schema(self.groups))
+        tags = {
+            name: list(dict.fromkeys(answer[name])) if group.multiple else [answer[name]]
+            for name, group in self.groups.items()
+        }
+        return self.check(image, Annotation(description=answer["description"], tags=tags))
+
+    def check(self, image: Image.Image, annotation: Annotation) -> Annotation:
+        """
+        Removes tags that the model does not confirm. At first it sees whips in tails and ribbons, but not when
+        it has to name the thing.
+        """
+        guesses = [tag for name, group in self.groups.items() if group.check for tag in annotation.tags.get(name, [])]
+        if not guesses:
+            return annotation.model_copy(update={"checked": True})
+        guess = {
+            "type": "object",
+            "properties": {"really": {"type": "string", "maxLength": 60}, "correct": {"type": "boolean"}},
+            "required": ["really", "correct"],
+            "additionalProperties": False,
+        }
+        schema = {
+            "type": "object",
+            "properties": {tag: guess for tag in guesses},
+            "required": guesses,
+            "additionalProperties": False,
+        }
+        answer = self._ask(image, CHECK_PROMPT + "\n".join(f"- {tag}" for tag in guesses), schema)
+        wrong = {tag for tag in guesses if not answer[tag]["correct"]}
+        tags = {name: [tag for tag in tags if tag not in wrong] for name, tags in annotation.tags.items()}
+        return Annotation(description=annotation.description, tags=tags, checked=True)
+
+    def _ask(self, image: Image.Image, text: str, schema: dict[str, Any]) -> dict[str, Any]:
         image = image.copy()
         image.thumbnail(MAX_IMAGE_SIZE)
         buffer = io.BytesIO()
         image.save(buffer, format="JPEG", quality=92)
         data = base64.b64encode(buffer.getvalue()).decode()
-        # The server only uses the schema to restrict the answer, the model has to see the choices in the prompt
-        questions = "\n".join(
-            f"- {name}: {group.question}. Choose from: {', '.join(group.tags)}" for name, group in self.groups.items()
-        )
         response = self.client.post(
             "/v1/chat/completions",
             json={
@@ -74,7 +115,7 @@ class Tagger:
                         "role": "user",
                         "content": [
                             {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{data}"}},
-                            {"type": "text", "text": PROMPT + questions},
+                            {"type": "text", "text": text},
                         ],
                     }
                 ],
@@ -83,14 +124,9 @@ class Tagger:
                 "chat_template_kwargs": {"enable_thinking": False},
                 "response_format": {
                     "type": "json_schema",
-                    "json_schema": {"name": "tags", "strict": True, "schema": get_schema(self.groups)},
+                    "json_schema": {"name": "answer", "strict": True, "schema": schema},
                 },
             },
         )
         response.raise_for_status()
-        answer = json.loads(response.json()["choices"][0]["message"]["content"])
-        tags = {
-            name: list(dict.fromkeys(answer[name])) if group.multiple else [answer[name]]
-            for name, group in self.groups.items()
-        }
-        return Annotation(description=answer["description"], tags=tags)
+        return json.loads(response.json()["choices"][0]["message"]["content"])

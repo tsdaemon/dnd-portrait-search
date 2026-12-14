@@ -3,12 +3,12 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Animations – CRPG portraits</title>
+<title>Gallery – CRPG portraits</title>
 <link rel="stylesheet" href="/static/common.css">
 <style>
   ul { list-style: none; margin: 18px 0 0; padding: 0; display: grid;
     grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 24px 18px; }
-  video { display: block; width: 100%; aspect-ratio: 692 / 1024; object-fit: cover; border-radius: 6px;
+  li img, video { display: block; width: 100%; aspect-ratio: 692 / 1024; object-fit: cover; border-radius: 6px;
     background: var(--line); margin-bottom: 8px; }
   .name { font-weight: 600; }
   li p { margin: 2px 0 6px; font-size: .875rem; color: var(--muted); overflow-wrap: anywhere; }
@@ -19,10 +19,10 @@
   <nav>
     <a href="/">Search</a>
     <a href="/packs">Packs</a>
-    <a href="/animations">Animations</a>
+    <a href="/gallery">Gallery</a>
     <a href="/jobs">Jobs</a>
   </nav>
-  <h1>AI-generated animations</h1>
+  <h1>AI-generated variants</h1>
   <p class="muted" id="summary" role="status"></p>
   <ul id="videos"></ul>
 </main>
@@ -35,24 +35,29 @@
     for (const { target, isIntersecting } of entries) isIntersecting ? target.play().catch(() => {}) : target.pause();
   });
 
-  function videoItem({ job, portrait }) {
+  function resultItem({ job, portrait }) {
     const item = element("li");
-    const video = element("video");
-    Object.assign(video, { loop: true, muted: true, playsInline: true, preload: "metadata" });
-    video.src = `/animations/${job.id}`;
-    visibility.observe(video);
+    const isAnimation = job.kind === "animation";
+    const media = element(isAnimation ? "video" : "img");
+    if (isAnimation) {
+      Object.assign(media, { loop: true, muted: true, playsInline: true, preload: "metadata" });
+      visibility.observe(media);
+    } else {
+      Object.assign(media, { alt: job.request, loading: "lazy" });
+    }
+    media.src = `/results/${job.id}`;
     const link = element("a", "name", portrait ? portrait.name ?? "Unnamed portrait" : "Portrait is not in the catalog");
     if (portrait) link.href = `/portrait/${job.portrait_id}`;
     const remove = element("button", "plain", "Delete");
     remove.addEventListener("click", async () => {
-      if (!confirm("Delete this animation forever?")) return;
+      if (!confirm("Delete this variant forever?")) return;
       remove.disabled = true;
-      await fetch(`/api/animations/${job.id}`, { method: "DELETE" }).catch(() => null);
+      await fetch(`/api/jobs/${job.id}`, { method: "DELETE" }).catch(() => null);
       update();
     });
     item.append(
-      video, link,
-      element("p", "", `${job.request || "Movement chosen by tags"} (${job.loop ? "seamless loop" : "free movement"})`),
+      media, link,
+      element("p", "", `${job.request || "Movement chosen by tags"}${job.loop ? " (seamless loop)" : ""}`),
       element("p", "", `${new Date(job.finished ?? job.created).toLocaleString()}, seed ${job.seed}`),
       remove,
     );
@@ -62,7 +67,7 @@
   async function update() {
     let jobs;
     try {
-      const response = await fetch("/api/animations");
+      const response = await fetch("/api/jobs");
       if (!response.ok) throw new Error(response.status);
       jobs = await response.json();
     } catch {
@@ -77,14 +82,14 @@
     // Only add new ones, so that the others keep playing
     for (const item of ready.toReversed()) {
       if (videos.has(item.job.id)) continue;
-      const node = videoItem(item);
+      const node = resultItem(item);
       videos.set(item.job.id, node);
       byId("videos").prepend(node);
     }
     const waiting = jobs.filter(({ job }) => job.status === "queued" || job.status === "running").length;
     byId("summary").textContent = ready.length || waiting
       ? `Ready: ${ready.length}${waiting ? `, in the queue: ${waiting}` : ""}`
-      : 'There are no animations yet. Open a portrait and press "Animate".';
+      : 'Nothing here yet. Open a portrait and press "Change" or "Animate".';
   }
 
   update();

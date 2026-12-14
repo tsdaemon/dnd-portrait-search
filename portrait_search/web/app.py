@@ -2,20 +2,23 @@ import random
 from collections import Counter
 from enum import StrEnum
 from pathlib import Path
+from typing import Any
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Response
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from portrait_search.animation.comfy import get_prompt
 from portrait_search.catalog.encoder import Encoder, SiglipEncoder
 from portrait_search.catalog.entities import CatalogPortrait, Pack, Setting, Style
 from portrait_search.catalog.index import ANNOTATIONS_FILE_NAME, CatalogIndex, load_annotations
 from portrait_search.catalog.search import CatalogSearch, Filters, SearchResult
 from portrait_search.core.config import Config
-from portrait_search.jobs import AnimationJob, JobStatus, JobStore, WorkerState
+from portrait_search.generation import animation, editing
+from portrait_search.jobs import Job, JobKind, JobStatus, JobStore, WorkerState
 
+FRESH = {"Cache-Control": "no-cache"}
+UNFINISHED = {JobStatus.QUEUED, JobStatus.RUNNING}
 STATIC_FOLDER = Path(__file__).parent / "static"
 PACK_SAMPLES = 6
 
@@ -23,7 +26,7 @@ PACK_SAMPLES = 6
 class Page(StrEnum):
     PACKS = "packs"
     JOBS = "jobs"
-    ANIMATIONS = "animations"
+    GALLERY = "gallery"
 
 
 class Size(StrEnum):
@@ -38,29 +41,36 @@ SIZE_FILE_NAMES = {Size.FULL: "Fulllength.png", Size.MEDIUM: "Medium.png", Size.
 class PortraitDetails(BaseModel):
     portrait: CatalogPortrait
     sizes: list[Size]
-    # Finished animations and jobs, the newest first
-    animations: list[AnimationJob]
+    # Animations and edits of this portrait, the newest first
+    jobs: list[Job]
+    # Ids of all the jobs that are running or waiting, in their order
+    queue: list[str]
+    usual_seconds: dict[JobKind, float | None]
 
 
-class AnimationRequest(BaseModel):
-    # What should happen, made from tags and the description if it is empty
+class JobRequest(BaseModel):
+    kind: JobKind
+    # What should move or change. For an animation, it is made from tags and the description if it is empty
     prompt: str = Field(default="", max_length=1000)
     # A loop ends with the same picture, so there is less movement in it
-    loop: bool = True
+    loop: bool = False
+    # Finished edit to start from, instead of the original
+    source_job_id: str | None = None
 
 
 class JobWithPortrait(BaseModel):
-    job: AnimationJob
+    job: Job
     # Empty if the portrait is not in the catalog anymore
     portrait: CatalogPortrait | None
 
 
-class AnimationProgress(BaseModel):
+class JobProgress(BaseModel):
     queued: int
     running: int
     done: int
     failed: int
-    usual_seconds: float | None
+    usual_seconds: dict[JobKind, float | None]
+    left_seconds: float
 
 
 class TagFailure(BaseModel):
@@ -78,7 +88,7 @@ class TagProgress(BaseModel):
 class Progress(BaseModel):
     worker: WorkerState | None
     is_worker_alive: bool
-    animations: AnimationProgress
+    jobs: JobProgress
     tags: TagProgress
 
 
@@ -93,6 +103,19 @@ class Game(BaseModel):
     name: str
     setting: Setting
     portraits: int
+
+
+class FreshStaticFiles(StaticFiles):
+    """Makes browsers check if the file has changed, otherwise pages get old styles after an update."""
+
+    def file_response(self, *args: Any, **kwargs: Any) -> Response:
+        response = super().file_response(*args, **kwargs)
+        response.headers.update(FRESH)
+        return response
+
+
+def get_page(name: str) -> FileResponse:
+    return FileResponse(STATIC_FOLDER / name, headers=FRESH)
 
 
 def create_app(index: CatalogIndex, encoder: Encoder, jobs: JobStore, catalog_folder: Path) -> FastAPI:
@@ -131,9 +154,10 @@ def create_app(index: CatalogIndex, encoder: Encoder, jobs: JobStore, catalog_fo
         game: str | None = None,
         pack: str | None = None,
         tag: list[str] = Query(default=[]),
+        seed: int | None = None,
     ) -> SearchResult:
         refresh_tags()
-        return catalog.search(q, Filters(setting=setting, style=style, game=game, pack=pack, tags=set(tag)))
+        return catalog.search(q, Filters(setting=setting, style=style, game=game, pack=pack, tags=set(tag)), seed)
 
     @app.get("/api/packs")
     def packs() -> list[PackDetails]:
@@ -145,29 +169,35 @@ def create_app(index: CatalogIndex, encoder: Encoder, jobs: JobStore, catalog_fo
             result.append(
                 PackDetails(
                     pack=pack,
-                    tagged=sum(portrait.description is not None for portrait in pack_portraits),
+                    tagged=sum(portrait.is_tagged for portrait in pack_portraits),
                     samples=[portrait.id for portrait in pack_portraits[::step][:PACK_SAMPLES]],
                 )
             )
         return result
 
+    def get_usual_seconds() -> dict[JobKind, float | None]:
+        return {kind: jobs.get_usual_seconds(kind) for kind in JobKind}
+
     @app.get("/api/progress")
     def progress() -> Progress:
         refresh_tags()
-        counts = Counter(job.status for job in jobs.get_all())
+        all_jobs = jobs.get_all()
+        counts = Counter(job.status for job in all_jobs)
+        usual_seconds = get_usual_seconds()
         worker = jobs.get_worker()
         return Progress(
             worker=worker,
             is_worker_alive=worker is not None and worker.is_alive,
-            animations=AnimationProgress(
+            jobs=JobProgress(
                 queued=counts[JobStatus.QUEUED],
                 running=counts[JobStatus.RUNNING],
                 done=counts[JobStatus.DONE],
                 failed=counts[JobStatus.FAILED],
-                usual_seconds=jobs.get_usual_seconds(),
+                usual_seconds=usual_seconds,
+                left_seconds=sum(usual_seconds[job.kind] or 0 for job in all_jobs if job.status in UNFINISHED),
             ),
             tags=TagProgress(
-                tagged=sum(portrait.description is not None for portrait in index.portraits),
+                tagged=sum(portrait.is_tagged for portrait in index.portraits),
                 total=len(index.portraits),
                 failures=[
                     TagFailure(portrait=portraits[portrait_id], error=error)
@@ -187,48 +217,70 @@ def create_app(index: CatalogIndex, encoder: Encoder, jobs: JobStore, catalog_fo
         if portrait_id not in portraits:
             raise HTTPException(404, "Portrait not found")
         sizes = [size for size in Size if get_original(portrait_id, size).is_file()]
+        # The running one was created before those that wait
+        queue = sorted((job for job in jobs.get_all() if job.status in UNFINISHED), key=lambda job: job.created)
         return PortraitDetails(
             portrait=portraits[portrait_id],
             sizes=sizes,
-            animations=jobs.get_all(portrait_id),
+            jobs=jobs.get_all(portrait_id),
+            queue=[job.id for job in queue],
+            usual_seconds=get_usual_seconds(),
         )
 
-    @app.post("/api/portraits/{portrait_id}/animations", status_code=202)
-    def animate(portrait_id: str, request: AnimationRequest) -> AnimationJob:
-        if portrait_id not in portraits or not get_original(portrait_id, Size.FULL).is_file():
+    @app.post("/api/portraits/{portrait_id}/jobs", status_code=202)
+    def add_job(portrait_id: str, request: JobRequest) -> Job:
+        if portrait_id not in portraits:
             raise HTTPException(404, "Portrait not found")
+        image = get_original(portrait_id, Size.FULL)
+        if request.source_job_id:
+            source = jobs.get(request.source_job_id)
+            if not source or source.portrait_id != portrait_id or source.kind != JobKind.EDIT:
+                raise HTTPException(404, "Changed portrait not found")
+            image = jobs.get_result(source)
+        if not image.is_file():
+            raise HTTPException(404, "Image not found")
+
         text = request.prompt.strip()
+        if request.kind == JobKind.EDIT:
+            if not text:
+                raise HTTPException(422, "Tell what to change")
+            prompt = editing.get_prompt(text)
+        else:
+            prompt = text or animation.get_prompt(portraits[portrait_id])
         return jobs.add(
+            request.kind,
             portrait_id,
-            original=get_original(portrait_id, Size.FULL),
+            image,
             request=text,
-            prompt=text or get_prompt(portraits[portrait_id]),
-            loop=request.loop,
+            prompt=prompt,
             seed=random.randrange(2**32),
+            loop=request.loop and request.kind == JobKind.ANIMATION,
+            source_job_id=request.source_job_id,
         )
 
-    @app.get("/api/animations")
-    def animations() -> list[JobWithPortrait]:
+    @app.get("/api/jobs")
+    def all_jobs() -> list[JobWithPortrait]:
         return [JobWithPortrait(job=job, portrait=portraits.get(job.portrait_id)) for job in jobs.get_all()]
 
-    @app.post("/api/animations/{job_id}/retry", status_code=202)
+    @app.post("/api/jobs/{job_id}/retry", status_code=202)
     def retry(job_id: str) -> None:
         if not jobs.retry(job_id):
-            raise HTTPException(409, "Only failed animations can be retried")
+            raise HTTPException(409, "Only failed jobs can be retried")
 
-    @app.delete("/api/animations/{job_id}", status_code=204)
-    def delete_animation(job_id: str) -> None:
-        if not jobs.get(job_id):
-            raise HTTPException(404, "Animation not found")
-        if not jobs.delete(job_id):
-            raise HTTPException(409, "The animation is being made")
-
-    @app.get("/animations/{job_id}")
-    def animation(job_id: str) -> FileResponse:
+    @app.delete("/api/jobs/{job_id}", status_code=204)
+    def delete_job(job_id: str) -> None:
         job = jobs.get(job_id)
-        if not job or job.status != JobStatus.DONE or not jobs.get_video(job.id).is_file():
-            raise HTTPException(404, "Animation not found")
-        return FileResponse(jobs.get_video(job.id))
+        if not job:
+            raise HTTPException(404, "Job not found")
+        if not jobs.delete(job):
+            raise HTTPException(409, "The job is running")
+
+    @app.get("/results/{job_id}")
+    def result(job_id: str) -> FileResponse:
+        job = jobs.get(job_id)
+        if not job or job.status != JobStatus.DONE or not jobs.get_result(job).is_file():
+            raise HTTPException(404, "Result not found")
+        return FileResponse(jobs.get_result(job))
 
     @app.get("/originals/{portrait_id}/{size}")
     def original(portrait_id: str, size: Size) -> FileResponse:
@@ -238,17 +290,17 @@ def create_app(index: CatalogIndex, encoder: Encoder, jobs: JobStore, catalog_fo
 
     @app.get("/portrait/{portrait_id}")
     def portrait_page(portrait_id: str) -> FileResponse:
-        return FileResponse(STATIC_FOLDER / "portrait.html")
+        return get_page("portrait.html")
 
     @app.get("/{page}")
     def page(page: Page) -> FileResponse:
-        return FileResponse(STATIC_FOLDER / f"{page}.html")
+        return get_page(f"{page}.html")
 
     @app.get("/")
     def index_page() -> FileResponse:
-        return FileResponse(STATIC_FOLDER / "index.html")
+        return get_page("index.html")
 
-    app.mount("/static", StaticFiles(directory=STATIC_FOLDER), name="static")
+    app.mount("/static", FreshStaticFiles(directory=STATIC_FOLDER), name="static")
     app.mount("/thumbnails", StaticFiles(directory=catalog_folder / "thumbnails", check_dir=False), name="thumbnails")
     return app
 

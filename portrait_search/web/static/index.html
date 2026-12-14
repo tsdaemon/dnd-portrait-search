@@ -15,6 +15,7 @@
   }
   button { padding: 0 22px; font: inherit; font-weight: 600; border: 0; border-radius: 8px;
     background: var(--accent); color: var(--on-accent); cursor: pointer; }
+  #random { background: none; color: var(--accent); border: 1px solid var(--accent); }
   .filters { display: flex; flex-wrap: wrap; gap: 8px 20px; align-items: center; }
   fieldset { display: flex; border: 1px solid var(--line); border-radius: 8px; padding: 0; margin: 0; overflow: hidden; }
   fieldset label { cursor: pointer; }
@@ -56,7 +57,7 @@
   <nav>
     <a href="/">Search</a>
     <a href="/packs">Packs</a>
-    <a href="/animations">Animations</a>
+    <a href="/gallery">Gallery</a>
     <a href="/jobs">Jobs</a>
   </nav>
   <h1>CRPG portrait search</h1>
@@ -65,6 +66,7 @@
       <input type="search" name="q" maxlength="300" autofocus aria-label="Describe a character"
              placeholder="Describe a character, in any language">
       <button>Search</button>
+      <button type="button" id="random">Random</button>
     </div>
     <div class="filters">
       <fieldset aria-label="Setting">
@@ -96,9 +98,12 @@
   const status = document.getElementById("status");
   const groups = document.getElementById("groups");
   const selected = document.getElementById("selected");
+  const getSeed = () => Math.floor(Math.random() * 1e9);
   const selectedTags = new Set();
   // Set by links from the page of packs
   let selectedPack = null;
+  // Order of portraits when there is no text. It is in the address, so it stays after a visit to a portrait
+  let seed = getSeed();
   let packTitle = "";
   const SWATCHES = {
     red: "#b3261e", orange: "#dd7a1f", gold: "#d1a52c", green: "#3f7d3a", teal: "#2b8f8c", blue: "#2f5fa8",
@@ -212,6 +217,7 @@
     const params = new URLSearchParams([...new FormData(form)].filter(([, value]) => value.trim()));
     for (const tag of selectedTags) params.append("tag", tag);
     if (selectedPack) params.append("pack", selectedPack);
+    if (!params.has("q")) params.append("seed", seed);
     history.replaceState(null, "", params.size ? `?${params}` : "/");
     const request = ++lastRequest;
     try {
@@ -228,13 +234,19 @@
       }
       if (!result.exact.length && !result.similar.length) status.textContent += " Try other words or fewer filters.";
       showTags(result.facets);
-      showSection("exact", tags ? `Tagged ${tags}: ${result.exact.length}` : `Portraits: ${result.exact.length}`, result.exact);
+      showSection("exact", tags ? `Tagged ${tags}: ${result.exact.length}` : `Portraits in a random order: ${result.exact.length}`, result.exact);
       showSection("similar", `Similar: ${result.similar.length}`, result.similar);
     } catch {
       if (request === lastRequest) status.textContent = "Search failed. Check that the server is running and try again.";
     }
   }
 
+  byId("random").addEventListener("click", () => {
+    form.elements.q.value = "";
+    seed = getSeed();
+    search();
+    scrollTo({ top: 0 });
+  });
   form.addEventListener("submit", event => { event.preventDefault(); search(); });
   for (const control of [form.elements.game, ...form.elements.style]) control.addEventListener("change", search);
   for (const radio of form.elements.setting) radio.addEventListener("change", () => { fillGames(); search(); });
@@ -245,6 +257,7 @@
     form.elements.q.value = params.get("q") ?? "";
     for (const tag of params.getAll("tag")) selectedTags.add(tag);
     selectedPack = params.get("pack");
+    seed = params.get("seed") ?? seed;
     packTitle = packs.find(({ pack }) => pack.id === selectedPack)?.pack.title;
     form.elements.setting.value = params.get("setting") ?? "";
     form.elements.style.value = params.get("style") ?? "";

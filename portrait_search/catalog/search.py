@@ -1,3 +1,4 @@
+import random
 import re
 from collections import Counter
 
@@ -58,10 +59,13 @@ class CatalogSearch:
         """Call it after portraits get new tags."""
         self.known_tags = {tag for portrait in self.index.portraits for tag in portrait.all_tags}
 
-    def search(self, text: str, filters: Filters) -> SearchResult:
+    def search(self, text: str, filters: Filters, seed: int | None = None) -> SearchResult:
+        """Without a text, returns all the portraits that match the filters. A seed puts them in a random order."""
         text = text.strip()
         portraits = [portrait for portrait in self.index.portraits if filters.match(portrait)]
         if not text:
+            if seed is not None:
+                random.Random(seed).shuffle(portraits)
             return self._result([], [], portraits, [])
 
         recognized = self.parse(text)

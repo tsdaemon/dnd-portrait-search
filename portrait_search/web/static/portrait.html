@@ -11,26 +11,31 @@
   /* Both columns have the same height, and all the images end on the same line */
   #view { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 32px; margin-top: 14px; }
   #tags { display: flex; flex-wrap: wrap; gap: 4px 14px; }
-  #animate { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 20px; }
-  #animate label { flex-basis: 100%; font-size: .9rem; }
-  #animate input[name=prompt] { flex: 1; min-width: 0; padding: 9px 12px; font: inherit; color: inherit; background: var(--surface);
-    border: 1px solid var(--line); border-radius: 8px; }
-  button { padding: 0 18px; font: inherit; font-weight: 600; border: 0; border-radius: 8px;
+  form { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+  #edit { margin-top: 20px; }
+  form label { flex-basis: 100%; font-size: .9rem; }
+  form input[name=prompt] { flex: 1; min-width: 0; padding: 9px 12px; font: inherit; color: inherit;
+    background: var(--surface); border: 1px solid var(--line); border-radius: 8px; }
+  form button { min-width: 104px; }
+  #progress { display: grid; gap: 10px; margin-top: 14px; font-size: .9rem; }
+  #progress:empty { display: none; }
+  #progress progress { height: 8px; margin-top: 4px; }
+  form button { padding: 0 18px; font: inherit; font-weight: 600; border: 0; border-radius: 8px;
     background: var(--accent); color: var(--on-accent); cursor: pointer; }
-  .delete { margin-top: 6px; padding: 3px 10px; font-size: .875rem; font-weight: 400; color: inherit; background: none;
-    border: 1px solid var(--line); }
-  button:disabled { opacity: .5; cursor: default; }
-  #animations { margin-top: 36px; }
+  #results-section { margin-top: 36px; }
   h2 { font-size: 1.15rem; margin: 0 0 14px; }
-  #videos { display: grid; grid-template-columns: repeat(auto-fill, min(100%, var(--video-width, 320px))); gap: 24px 20px; }
-  #animate + p { margin-top: 10px; }
-  video { display: block; width: 100%; border-radius: 6px; background: var(--line); }
+  #results { display: grid; grid-template-columns: repeat(auto-fill, min(100%, var(--video-width, 320px))); gap: 24px 20px; }
+  .actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+  .actions a { text-decoration: none; }
+  #results img, video { display: block; width: 100%; aspect-ratio: 692 / 1024; object-fit: cover; border-radius: 6px; background: var(--line); }
   #side { display: flex; flex-direction: column; min-width: 0; }
   #description, #tags { margin: 14px 0 0; }
-  #smaller { display: grid; grid-template-columns: repeat(2, minmax(0, var(--small-width, 120px))); gap: 20px; align-items: end;
+  /* As wide as the picture, a long text does not move the other column */
+  #base { width: 0; min-width: 100%; font-size: .875rem; margin-top: 6px; }
+  #smaller { display: grid; grid-template-columns: repeat(2, max-content); gap: 20px; align-items: end;
     margin-top: auto; padding-top: 20px; }
   #smaller figcaption { font-size: .8rem; white-space: nowrap; }
-  #smaller img { width: 100%; aspect-ratio: 330 / 432; object-fit: cover; }
+  #smaller img { width: var(--small-width, 120px); aspect-ratio: 330 / 432; object-fit: cover; }
   figure { margin: 0; max-width: 100%; }
   figcaption { margin-top: 6px; font-size: .875rem; color: var(--muted); }
   img { display: block; max-width: 100%; height: auto; border-radius: 6px; background: var(--line); }
@@ -47,31 +52,36 @@
   <nav>
     <a href="/">Search</a>
     <a href="/packs">Packs</a>
-    <a href="/animations">Animations</a>
+    <a href="/gallery">Gallery</a>
     <a href="/jobs">Jobs</a>
   </nav>
   <a id="back" href="/">Back to search</a>
   <p id="status" class="muted" role="status"></p>
   <div id="view" hidden>
-    <div id="full"></div>
+    <div><div id="full"></div><p id="base" class="muted"></p></div>
     <div id="side">
       <h1 id="name"></h1>
       <p class="muted" id="credit"></p>
       <p class="muted" id="game"></p>
       <p id="description"></p>
       <p id="tags"></p>
+      <form id="edit">
+        <input name="prompt" maxlength="1000" required aria-label="What to change"
+               placeholder="What to change: a red cloak, no helmet, at night">
+        <button>Change</button>
+      </form>
       <form id="animate">
         <input name="prompt" maxlength="1000" aria-label="What should move" placeholder="What should move (optional)">
         <button>Animate</button>
-        <label><input type="checkbox" name="loop" checked> Seamless loop, with less movement</label>
+        <label><input type="checkbox" name="loop"> Seamless loop, with less movement</label>
       </form>
-      <p class="muted"><span id="animation-status" role="status"></span></p>
+      <div id="progress" role="status"></div>
       <div id="smaller"></div>
     </div>
   </div>
-  <section id="animations" hidden>
-    <h2>AI-generated animations</h2>
-    <div id="videos"></div>
+  <section id="results-section" hidden>
+    <h2>AI-generated variants</h2>
+    <div id="results"></div>
   </section>
 </main>
 <script src="/static/common.js"></script>
@@ -118,79 +128,135 @@
     return node;
   }
 
-  const shownAnimations = new Set();
+  const shown = new Map();
+  // Finished edit that is changed or animated instead of the original
+  let source = null;
 
-  function animationFigure(job) {
-    const video = document.createElement("video");
-    Object.assign(video, { autoplay: true, loop: true, muted: true, playsInline: true, controls: true });
-    video.src = `/animations/${job.id}`;
-    const caption = document.createElement("figcaption");
-    const kind = job.loop ? "seamless loop" : "free movement";
-    caption.textContent = `${job.request || "Movement chosen by tags"} (${kind}, ${new Date(job.created).toLocaleString()})`;
-    const node = document.createElement("figure");
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = "delete";
-    button.textContent = "Delete";
-    button.addEventListener("click", async () => {
-      if (!confirm("Delete this animation forever?")) return;
-      const response = await fetch(`/api/animations/${job.id}`, { method: "DELETE" }).catch(() => null);
-      if (response?.ok || response?.status === 404) {
-        node.remove();
-        byId("animations").hidden = !byId("videos").children.length;
-      } else {
-        byId("animation-status").textContent = "Could not delete the animation.";
+  function showSource(job) {
+    source = job;
+    const [image, caption] = byId("full").querySelectorAll("img, figcaption");
+    image.src = job ? `/results/${job.id}` : `/originals/${id}/full`;
+    image.parentElement.href = image.src;
+    // Forms use what is shown here
+    byId("base").replaceChildren();
+    if (job) {
+      const back = element("button", "plain", "Back to the original");
+      back.addEventListener("click", () => showSource(null));
+      byId("base").append(`Changed: ${job.request} `, back);
+      byId("view").scrollIntoView({ behavior: "smooth" });
+    }
+    caption.hidden = Boolean(job);
+  }
+
+  function resultFigure(job) {
+    const isAnimation = job.kind === "animation";
+    const media = element(isAnimation ? "video" : "img");
+    media.src = `/results/${job.id}`;
+    if (isAnimation) Object.assign(media, { autoplay: true, loop: true, muted: true, playsInline: true, controls: true });
+    else media.alt = job.request;
+    const details = [isAnimation && (job.loop ? "seamless loop" : "animation"), job.source_job_id && "from a variant",
+      new Date(job.created).toLocaleString()];
+    const caption = element("figcaption", "",
+      `${job.request || "Movement chosen by tags"} (${details.filter(Boolean).join(", ")})`);
+
+    const actions = element("div", "actions");
+    if (!isAnimation) {
+      const use = element("button", "plain", "Continue");
+      use.addEventListener("click", () => showSource(job));
+      actions.append(use);
+    }
+    const download = element("a", "plain", "Download");
+    download.href = media.src;
+    download.download = `${document.title.split(" – ")[0]}-${job.id.slice(0, 8)}.${isAnimation ? "mp4" : "png"}`;
+    const remove = element("button", "plain", "Delete");
+    remove.addEventListener("click", async () => {
+      if (!confirm("Delete this variant forever?")) return;
+      const response = await fetch(`/api/jobs/${job.id}`, { method: "DELETE" }).catch(() => null);
+      if (!response?.ok && response?.status !== 404) {
+        alert("Could not delete the variant.");
+        return;
       }
+      if (source?.id === job.id) showSource(null);
+      node.remove();
+      byId("results-section").hidden = !byId("results").children.length;
     });
-    node.append(video, caption, button);
+    actions.append(download, remove);
+    const node = element("figure");
+    node.append(media, caption, actions);
     return node;
   }
 
-  // Returns the number of animations that are not ready yet
-  function showAnimations(jobs) {
-    // Only add new ones, so that the others keep playing
-    for (const job of jobs.toReversed()) {
-      if (job.status !== "done" || shownAnimations.has(job.id)) continue;
-      shownAnimations.add(job.id);
-      byId("videos").prepend(animationFigure(job));
+  const KINDS = { animation: "Animation", edit: "Change" };
+
+  function progressItem(job, queue, usual) {
+    const item = element("div");
+    const name = `${KINDS[job.kind]}${job.request ? `: ${job.request}` : ""}`;
+    const link = element("a", "", "Queue");
+    link.href = "/jobs";
+    if (job.status === "failed") {
+      item.className = "error";
+      item.append(`${name}. Failed: ${job.error} `, link);
+      return item;
     }
-    byId("animations").hidden = !byId("videos").children.length;
-    const count = status => jobs.filter(job => job.status === status).length;
-    const parts = [["running", "in progress"], ["queued", "in the queue"], ["failed", "failed"]]
-      .filter(([status]) => count(status)).map(([status, text]) => `${count(status)} ${text}`);
-    byId("animation-status").textContent = parts.length ? `Animations: ${parts.join(", ")}.` : "";
-    return count("running") + count("queued");
+    const bar = element("progress");
+    const ahead = queue.indexOf(job.id);
+    const elapsed = job.started ? secondsBetween(job.started, Date.now()) : 0;
+    if (job.status === "running") {
+      item.append(`${name}. ${formatDuration(elapsed)}${usual ? ` of about ${formatDuration(usual)}` : ""}. `, link);
+      if (usual) Object.assign(bar, { max: usual, value: Math.min(elapsed, usual * 0.97) });
+    } else {
+      item.append(`${name}. ${ahead > 0 ? `${ahead} ahead in the queue` : "Starting"}. `, link);
+      if (ahead > 0) Object.assign(bar, { max: 1, value: 0 });
+    }
+    item.append(bar);
+    return item;
+  }
+
+  // Returns if something is not ready yet
+  function showJobs({ jobs, queue, usual_seconds: usual }) {
+    // Only add new ones, so that the videos keep playing
+    for (const job of jobs.toReversed()) {
+      if (job.status !== "done" || shown.has(job.id)) continue;
+      shown.set(job.id, job);
+      byId("results").prepend(resultFigure(job));
+    }
+    byId("results-section").hidden = !byId("results").children.length;
+    const unfinished = jobs.filter(job => job.status !== "done").toReversed();
+    byId("progress").replaceChildren(...unfinished.map(job => progressItem(job, queue, usual[job.kind])));
+    return unfinished.some(job => job.status !== "failed");
   }
 
   let checking = false;
-  async function checkAnimations() {
+  async function checkJobs() {
     if (checking) return;
     checking = true;
-    let waiting = 1;
-    while (waiting) {
-      await new Promise(resolve => setTimeout(resolve, 3000));
+    let isWaiting = true;
+    while (isWaiting) {
       try {
-        waiting = showAnimations((await (await fetch(`/api/portraits/${id}`)).json()).animations);
+        isWaiting = showJobs(await (await fetch(`/api/portraits/${id}`)).json());
       } catch {
-        byId("animation-status").textContent = "The site does not answer, trying again…";
+        byId("progress").textContent = "The site does not answer, trying again…";
       }
+      await new Promise(resolve => setTimeout(resolve, 1500));
     }
     checking = false;
   }
 
-  byId("animate").addEventListener("submit", async event => {
-    event.preventDefault();
-    const response = await fetch(`/api/portraits/${id}/animations`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        prompt: event.target.elements.prompt.value,
-        loop: event.target.elements.loop.checked,
-      }),
-    }).catch(() => null);
-    byId("animation-status").textContent = response?.ok ? "Added to the queue." : "Could not add the animation.";
-    if (response?.ok) checkAnimations();
-  });
+  for (const [form, kind] of [[byId("edit"), "edit"], [byId("animate"), "animation"]]) {
+    form.addEventListener("submit", async event => {
+      event.preventDefault();
+      const { prompt, loop } = form.elements;
+      const response = await fetch(`/api/portraits/${id}/jobs`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          kind, prompt: prompt.value, loop: loop?.checked ?? false, source_job_id: source?.id ?? null,
+        }),
+      }).catch(() => null);
+      if (response?.ok) checkJobs();
+      else byId("progress").textContent = "Could not add the job. Check that the site is running and try again.";
+    });
+  }
 
   async function show() {
     const response = await fetch(`/api/portraits/${id}`);
@@ -229,8 +295,8 @@
     }
     for (const size of sizes) byId(size === "full" ? "full" : "smaller").append(figure(size, name));
     if (!sizes.length) byId("status").textContent = "The files of this portrait were moved or deleted from the pack folder.";
-    byId("animate").hidden = !sizes.includes("full");
-    if (showAnimations(details.animations)) checkAnimations();
+    byId("animate").hidden = byId("edit").hidden = !sizes.includes("full");
+    if (showJobs(details)) checkJobs();
     byId("view").hidden = false;
   }
 

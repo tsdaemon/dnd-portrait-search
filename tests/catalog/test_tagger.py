@@ -13,8 +13,13 @@ def test_annotate() -> None:
 
     def answer(request: httpx.Request) -> httpx.Response:
         requests.append(json.loads(request.content))
+        if len(requests) == 2:
+            checks = {tag: {"really": "", "correct": tag != "whip"} for tag in ("sword", "whip")}
+            return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(checks)}}]})
         tags = {name: [] if group.multiple else list(group.tags)[0] for name, group in tagger.groups.items()}
-        content = json.dumps({"description": "An archer", **tags, "role": ["archer", "archer"]})
+        content = json.dumps(
+            {"description": "An archer", **tags, "role": ["archer", "archer"], "weapon": ["sword", "whip"]}
+        )
         return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
 
     tagger = Tagger("http://test")
@@ -24,6 +29,9 @@ def test_annotate() -> None:
     assert annotation.description == "An archer"
     assert annotation.tags["role"] == ["archer"]
     assert annotation.tags["gender"] == ["female"]
+    # THEN tags that the model did not confirm are removed
+    assert annotation.tags["weapon"] == ["sword"] and annotation.checked
+    assert len(requests) == 2
     # THEN the model sees the choices, and is not asked about colors
     prompt = requests[0]["messages"][0]["content"][1]["text"]
     assert "space marine" in prompt and "teal" not in prompt

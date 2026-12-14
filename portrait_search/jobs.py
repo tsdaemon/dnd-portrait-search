@@ -41,6 +41,8 @@ CREATE TABLE IF NOT EXISTS tag_batches (started TEXT NOT NULL, finished TEXT NOT
 CREATE TABLE IF NOT EXISTS tag_failures (portrait_id TEXT PRIMARY KEY, error TEXT NOT NULL, created TEXT NOT NULL);
 """
 
+NEW_COLUMNS = {"kind": "TEXT NOT NULL DEFAULT 'animation'", "source_job_id": "TEXT"}
+
 
 class JobStatus(StrEnum):
     QUEUED = "queued"
@@ -53,6 +55,7 @@ class Activity(StrEnum):
     IDLE = "idle"
     STARTING = "starting"
     ANIMATING = "animating"
+    EDITING = "editing"
     TAGGING = "tagging"
 
 
@@ -69,15 +72,23 @@ class WorkerState(BaseModel):
         return datetime.now(UTC) - self.seen < WORKER_TIMEOUT
 
 
-class AnimationJob(BaseModel):
+class JobKind(StrEnum):
+    ANIMATION = "animation"
+    EDIT = "edit"
+
+
+class Job(BaseModel):
     id: str
+    kind: JobKind
     portrait_id: str
+    # Finished edit that is used instead of the original portrait
+    source_job_id: str | None = None
     # What the user asked for, empty if the prompt was made from tags
     request: str
-    # What the video model gets
+    # What the model gets
     prompt: str
-    # The last frame is the same as the first one
-    loop: bool
+    # In an animation, the last frame is the same as the first one
+    loop: bool = False
     seed: int
     status: JobStatus = JobStatus.QUEUED
     error: str | None = None
@@ -88,8 +99,8 @@ class AnimationJob(BaseModel):
 
 class JobStore:
     """
-    Work for the GPU and its history, in SQLite. The site adds animations to the queue, and the only worker takes them
-    one by one, and tags portraits in batches in between. Videos are files next to the database.
+    Work for the GPU and its history, in SQLite. The site adds animations and edits to the queue, and the only worker
+    takes them one by one, and tags portraits in batches in between. Results are files next to the database.
     """
 
     def __init__(self, folder: Path) -> None:
@@ -97,52 +108,71 @@ class JobStore:
         folder.mkdir(parents=True, exist_ok=True)
         with self._connect() as connection:
             connection.executescript(SCHEMA)
+            columns = {row["name"] for row in connection.execute("PRAGMA table_info(jobs)")}
+            # Databases that were made before edits
+            for column, definition in NEW_COLUMNS.items():
+                if column not in columns:
+                    connection.execute(f"ALTER TABLE jobs ADD COLUMN {column} {definition}")
 
-    def get_video(self, job_id: str) -> Path:
-        return self.folder / "videos" / f"{job_id}.mp4"
+    def get_result(self, job: Job) -> Path:
+        if job.kind == JobKind.ANIMATION:
+            return self.folder / "videos" / f"{job.id}.mp4"
+        return self.folder / "images" / f"{job.id}.png"
 
     def get_input(self, job_id: str) -> Path:
         return self.folder / "inputs" / f"{job_id}.png"
 
-    def add(self, portrait_id: str, original: Path, request: str, prompt: str, loop: bool, seed: int) -> AnimationJob:
-        job = AnimationJob(
+    def add(
+        self,
+        kind: JobKind,
+        portrait_id: str,
+        image: Path,
+        request: str,
+        prompt: str,
+        seed: int,
+        loop: bool = False,
+        source_job_id: str | None = None,
+    ) -> Job:
+        job = Job(
             id=uuid.uuid4().hex,
+            kind=kind,
             portrait_id=portrait_id,
+            source_job_id=source_job_id,
             request=request,
             prompt=prompt,
             loop=loop,
             seed=seed,
             created=datetime.now(UTC),
         )
-        # A copy, because the pack may be moved or deleted before the job starts. It stays until the video is ready
+        # A copy, because the image may be moved or deleted before the job starts. It stays until the result is ready
         path = self.get_input(job.id)
         path.parent.mkdir(exist_ok=True)
-        shutil.copyfile(original, path)
+        shutil.copyfile(image, path)
         self.insert(job)
         return job
 
-    def insert(self, job: AnimationJob) -> None:
+    def insert(self, job: Job) -> None:
         row = job.model_dump(mode="json")
         with self._connect() as connection:
             connection.execute(
                 f"INSERT INTO jobs ({', '.join(row)}) VALUES ({', '.join(f':{column}' for column in row)})", row
             )
 
-    def get(self, job_id: str) -> AnimationJob | None:
+    def get(self, job_id: str) -> Job | None:
         with self._connect() as connection:
             row = connection.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
-        return AnimationJob.model_validate(dict(row)) if row else None
+        return Job.model_validate(dict(row)) if row else None
 
-    def get_all(self, portrait_id: str | None = None) -> list[AnimationJob]:
+    def get_all(self, portrait_id: str | None = None) -> list[Job]:
         """Returns jobs, the newest first."""
         with self._connect() as connection:
             rows = connection.execute(
                 "SELECT * FROM jobs WHERE :portrait_id IS NULL OR portrait_id = :portrait_id ORDER BY created DESC",
                 {"portrait_id": portrait_id},
             ).fetchall()
-        return [AnimationJob.model_validate(dict(row)) for row in rows]
+        return [Job.model_validate(dict(row)) for row in rows]
 
-    def claim(self) -> AnimationJob | None:
+    def claim(self) -> Job | None:
         """Takes the oldest job from the queue. Two workers never get the same one."""
         with self._connect() as connection:
             row = connection.execute(
@@ -150,14 +180,14 @@ class JobStore:
                 "(SELECT id FROM jobs WHERE status = 'queued' ORDER BY created LIMIT 1) RETURNING *",
                 (_now(),),
             ).fetchone()
-        return AnimationJob.model_validate(dict(row)) if row else None
+        return Job.model_validate(dict(row)) if row else None
 
-    def finish(self, job_id: str, video: bytes) -> None:
-        path = self.get_video(job_id)
+    def finish(self, job: Job, result: bytes) -> None:
+        path = self.get_result(job)
         path.parent.mkdir(exist_ok=True)
-        path.write_bytes(video)
-        self._set_finished(job_id, JobStatus.DONE, None)
-        self.get_input(job_id).unlink(missing_ok=True)
+        path.write_bytes(result)
+        self._set_finished(job.id, JobStatus.DONE, None)
+        self.get_input(job.id).unlink(missing_ok=True)
 
     def fail(self, job_id: str, error: str) -> None:
         self._set_finished(job_id, JobStatus.FAILED, error)
@@ -178,14 +208,14 @@ class JobStore:
             )
         return cursor.rowcount > 0
 
-    def delete(self, job_id: str) -> bool:
-        """Deletes a job with its video, or cancels it if it is still in the queue. A running job can not be deleted."""
+    def delete(self, job: Job) -> bool:
+        """Deletes a job with its result, or cancels it if it is in the queue. A running job can not be deleted."""
         with self._connect() as connection:
-            cursor = connection.execute("DELETE FROM jobs WHERE id = ? AND status != 'running'", (job_id,))
+            cursor = connection.execute("DELETE FROM jobs WHERE id = ? AND status != 'running'", (job.id,))
         if not cursor.rowcount:
             return False
-        self.get_video(job_id).unlink(missing_ok=True)
-        self.get_input(job_id).unlink(missing_ok=True)
+        self.get_result(job).unlink(missing_ok=True)
+        self.get_input(job.id).unlink(missing_ok=True)
         return True
 
     def report_worker(self) -> None:
@@ -248,13 +278,13 @@ class JobStore:
         with self._connect() as connection:
             connection.execute("UPDATE jobs SET status = 'queued', started = NULL WHERE status = 'running'")
 
-    def get_usual_seconds(self) -> float | None:
-        """Returns how long the last animations took."""
+    def get_usual_seconds(self, kind: JobKind) -> float | None:
+        """Returns how long the last jobs took."""
         with self._connect() as connection:
             rows = connection.execute(
-                "SELECT started, finished FROM jobs WHERE status = 'done' AND started IS NOT NULL "
+                "SELECT started, finished FROM jobs WHERE status = 'done' AND started IS NOT NULL AND kind = ? "
                 "ORDER BY finished DESC LIMIT ?",
-                (DURATION_SAMPLE,),
+                (kind.value, DURATION_SAMPLE),
             ).fetchall()
         durations = sorted(_get_seconds(row) for row in rows)
         return durations[len(durations) // 2] if durations else None

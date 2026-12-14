@@ -120,3 +120,10 @@ def test_tags_that_the_catalog_does_not_have() -> None:
     assert (result.query_tags, result.missing_tags) == (["rogue"], ["gnome"])
     assert [p.id for p in result.exact] == ["rogue"]
     assert encoder.texts == ["gnome, rogue"]
+
+
+def test_random_order() -> None:
+    search, _ = make_search([portrait(str(i), {"color": ["red"]}) for i in range(20)], [0] * 20)
+    ids = [[p.id for p in search.search("", Filters(), seed).exact] for seed in (1, 1, 2, None)]
+    assert ids[0] == ids[1] != ids[2]
+    assert sorted(ids[0]) == sorted(ids[2]) == sorted(ids[3]) and ids[3] == [str(i) for i in range(20)]

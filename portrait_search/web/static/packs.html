@@ -23,7 +23,7 @@
   <nav>
     <a href="/">Search</a>
     <a href="/packs">Packs</a>
-    <a href="/animations">Animations</a>
+    <a href="/gallery">Gallery</a>
     <a href="/jobs">Jobs</a>
   </nav>
   <h1>Packs</h1>
@@ -41,7 +41,7 @@
     const skipped = [
       pack.duplicates && `${pack.duplicates} duplicates`,
       pack.ai_generated && `${pack.ai_generated} AI-generated`,
-      pack.low_resolution && `${pack.low_resolution} too small`,
+      pack.low_resolution && `${pack.low_resolution} too small or empty`,
       pack.excluded && `${pack.excluded} excluded`,
     ].filter(Boolean);
     text.append(

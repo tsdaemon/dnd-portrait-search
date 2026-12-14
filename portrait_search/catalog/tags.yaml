@@ -2,6 +2,7 @@
 # Tags that the vision model may choose from, by group. Every tag has beginnings of words that mean it in a query,
 # in English and Ukrainian. A phrase of several words matches the beginnings of words in a row.
 # Latin beginnings of up to three letters only match whole words and plurals. A word may mean several tags.
+# Tags of groups with `check` are often imagined, so the model has to confirm them.
 # Groups without a question are not asked from the model: colors are counted from pixels.
 # After changing tags delete .data/catalog/annotations.json, then the worker tags all portraits again. Changing only
 # the words needs no new tags.
@@ -57,6 +58,7 @@ role:
     tech: [tech, engineer, mechanic, scientist, техно, технік, інженер, механік, вчен]
 weapon:
   multiple: true
+  check: true
   question: Weapons that are clearly visible, held or worn
   tags:
     sword: [sword, blade, sabre, saber, меч, шабл, клинок, клинк]
@@ -105,6 +107,7 @@ age:
     old: [old, elderly, aged, стар, літн, дід]
 feature:
   multiple: true
+  check: true
   question: Features that are clearly visible
   tags:
     beard: [beard, бород]
@@ -129,6 +132,7 @@ feature:
     musical instrument: [lute, guitar, harp, flute, лютн, гітар, арф, флейт]
 magic:
   multiple: true
+  check: true
   question: Visible magic or supernatural effects
   tags:
     magic: [magic, spell, магі, закляття, чарує, чаклує]
@@ -138,6 +142,7 @@ magic:
     light: [holy light, divine light, святе світл]
 companion:
   multiple: true
+  check: true
   question: Animals or creatures next to the main character. Not the character itself
   tags:
     wolf or dog: [wolf, wolves, dog, hound, вовк, вовч, собак, пес, псом]

@@ -1,5 +1,7 @@
+import io
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 import httpx
@@ -7,11 +9,11 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from portrait_search.animation.comfy import AnimationError, ComfyAnimator
 from portrait_search.catalog.entities import CatalogPortrait, Setting, Style
-from portrait_search.catalog.index import CatalogIndex, load_annotations
+from portrait_search.catalog.index import CatalogIndex, load_annotations, save_annotations
 from portrait_search.catalog.tagger import Annotation, Tagger
-from portrait_search.jobs import JobStatus, JobStore
+from portrait_search.generation.comfy import ComfyClient, GenerationError, Workflow
+from portrait_search.jobs import Job, JobKind, JobStatus, JobStore
 from portrait_search.worker.engines import Engine, EngineError, EngineSwitch
 from portrait_search.worker.worker import TAG_BATCH, Worker
 
@@ -32,13 +34,21 @@ class Engines:
         self.log.append(name)
 
 
-class FakeAnimator(ComfyAnimator):
+class FakeComfy(ComfyClient):
+    """Returns the prompt instead of a video, and a blue picture for edits."""
+
     def __init__(self, engines: Engines) -> None:
         self.engines = engines
 
-    def animate(self, image: Image.Image, prompt: str, seed: int = 0, loop: bool = True) -> bytes:
+    def run(self, image: Image.Image, get_workflow: Callable[[str], Workflow]) -> bytes:
+        workflow = get_workflow("name")
+        if "positive" not in workflow:
+            result = io.BytesIO()
+            Image.new("RGB", image.size, (0, 0, 255)).save(result, "PNG")
+            return result.getvalue()
+        prompt = workflow["positive"]["inputs"]["text"]
         if prompt == "fail":
-            raise AnimationError("Out of memory")
+            raise GenerationError("Out of memory")
         if prompt in self.engines.crash:
             raise httpx.ConnectError("Connection refused")
         return prompt.encode()
@@ -51,7 +61,10 @@ class FakeTagger(Tagger):
     def annotate(self, image: Image.Image) -> Annotation:
         if "tagger" in self.engines.crash:
             raise httpx.ReadTimeout("timed out")
-        return Annotation(description="", tags={})
+        return Annotation(description="", tags={}, checked=True)
+
+    def check(self, image: Image.Image, annotation: Annotation) -> Annotation:
+        return annotation.model_copy(update={"checked": True})
 
 
 @pytest.fixture
@@ -100,12 +113,16 @@ def worker(store: JobStore, catalog: Path, engines: Engines) -> Worker:
     return Worker(
         store,
         catalog,
-        FakeAnimator(engines),
+        FakeComfy(engines),
         FakeTagger(engines),
-        use_video=lambda: engines.use("video"),
+        use_comfy=lambda: engines.use("comfy"),
         use_tagger=lambda: engines.use("tagger"),
         stop_engine=lambda: engines.log.append("stop"),
     )
+
+
+def add(store: JobStore, image: Path, prompt: str, kind: JobKind = JobKind.ANIMATION) -> Job:
+    return store.add(kind, "0", image, prompt, prompt, seed=1)
 
 
 def test_animations_go_between_batches_of_tags(
@@ -114,30 +131,30 @@ def test_animations_go_between_batches_of_tags(
     # GIVEN one batch is done, and then somebody asks for animations
     assert worker.step()
     assert len(load_annotations(catalog)) == TAG_BATCH
-    good = store.add("0", original, "good", "good", loop=True, seed=1)
-    bad = store.add("0", original, "fail", "fail", loop=True, seed=1)
+    good = add(store, original, "good")
+    bad = add(store, original, "fail")
     # WHEN the worker continues
     assert worker.step()
     assert worker.step()
     assert not worker.step()
     # THEN every engine is started once for all its work
-    assert engines.log == ["tagger", "video", "tagger"]
+    assert engines.log == ["tagger", "comfy", "tagger"]
     assert len(load_annotations(catalog)) == PORTRAITS
-    assert store.get_video(good.id).read_bytes() == b"good"
+    assert store.get_result(good).read_bytes() == b"good"
     failed = store.get(bad.id)
-    assert failed and (failed.status, failed.error) == (JobStatus.FAILED, "AnimationError: Out of memory")
+    assert failed and (failed.status, failed.error) == (JobStatus.FAILED, "GenerationError: Out of memory")
 
 
 def test_crashed_animation_is_tried_again_once(
     worker: Worker, store: JobStore, engines: Engines, original: Path
 ) -> None:
     engines.crash.add("heavy")
-    job = store.add("0", original, "heavy", "heavy", loop=True, seed=1)
+    job = add(store, original, "heavy")
     worker.step()
     assert [j.status for j in store.get_all()] == [JobStatus.QUEUED]
     worker.step()
     assert [j.status for j in store.get_all()] == [JobStatus.FAILED]
-    assert engines.log == ["video", "stop", "video", "stop"]
+    assert engines.log == ["comfy", "stop", "comfy", "stop"]
     assert store.get_input(job.id).exists()
 
 
@@ -155,12 +172,12 @@ def test_portrait_that_crashes_the_tagger_is_skipped(
 
 
 def test_engine_that_is_not_set_up(worker: Worker, store: JobStore, engines: Engines, original: Path) -> None:
-    engines.broken = {"video", "tagger"}
-    store.add("0", original, "good", "good", loop=True, seed=1)
+    engines.broken = {"comfy", "tagger"}
+    add(store, original, "good")
     for _ in range(10):
         worker.step()
     assert not worker.step()
-    assert [job.error for job in store.get_all()] == ["No video"]
+    assert [job.error for job in store.get_all()] == ["No comfy"]
     assert len(store.get_tag_failures()) == PORTRAITS
 
 
@@ -186,3 +203,17 @@ def test_engine_switch(tmp_path: Path) -> None:
     with pytest.raises(EngineError, match="broken.log"):
         engines.use(broken)
     assert time.monotonic() - start < 30
+
+
+def test_edit(worker: Worker, store: JobStore, original: Path) -> None:
+    job = add(store, original, "make it blue", JobKind.EDIT)
+    worker.step()
+    with Image.open(store.get_result(job)) as result:
+        assert result.size == (69, 102) and result.getpixel((0, 0)) == (0, 0, 255)
+
+
+def test_old_tags_are_only_checked(worker: Worker, catalog: Path) -> None:
+    save_annotations({"0": Annotation(description="Old", tags={"weapon": ["whip"]})}, catalog)
+    worker.step()
+    annotations = load_annotations(catalog)
+    assert annotations["0"] == Annotation(description="Old", tags={"weapon": ["whip"]}, checked=True)

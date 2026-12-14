@@ -3,6 +3,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
+from httpx import Response
 from PIL import Image
 
 from portrait_search.catalog.entities import CatalogPortrait, Pack, Setting, Style
@@ -89,42 +90,62 @@ def test_portrait_page_with_available_sizes(client: TestClient) -> None:
     assert client.get("/api/portraits/unknown").status_code == 404
 
 
-def test_animations(client: TestClient, jobs: JobStore) -> None:
+def add_job(client: TestClient, **request: object) -> Response:
+    return client.post("/api/portraits/a/jobs", json=request)
+
+
+def test_jobs(client: TestClient, jobs: JobStore) -> None:
     # WHEN two animations are requested, with and without a prompt
-    for request in ({"prompt": "the cloak moves", "loop": False}, {}):
-        assert client.post("/api/portraits/a/animations", json=request).status_code == 202
-    with_prompt, without_prompt = reversed(client.get("/api/portraits/a").json()["animations"])
+    assert add_job(client, kind="animation", prompt="the cloak moves").status_code == 202
+    assert add_job(client, kind="animation", loop=True).status_code == 202
+    details = client.get("/api/portraits/a").json()
+    with_prompt, without_prompt = reversed(details["jobs"])
     assert (with_prompt["prompt"], with_prompt["loop"], with_prompt["status"]) == ("the cloak moves", False, "queued")
-    assert without_prompt["request"] == "" and "breathes" in without_prompt["prompt"]
+    assert without_prompt["request"] == "" and "breathes" in without_prompt["prompt"] and without_prompt["loop"]
     assert with_prompt["seed"] != without_prompt["seed"]
-    assert client.get(f"/animations/{with_prompt['id']}").status_code == 404
+    assert details["queue"] == [with_prompt["id"], without_prompt["id"]]
+    assert client.get(f"/results/{with_prompt['id']}").status_code == 404
 
     # WHEN the worker makes the first one, and can not make the second one
     for _ in range(2):
         job = jobs.claim()
         assert job
-        jobs.finish(job.id, b"video") if job.request else jobs.fail(job.id, "Out of memory")
-    queue = client.get("/api/animations").json()
-    assert [(j["job"]["status"], j["job"]["error"]) for j in queue] == [
-        ("failed", "Out of memory"),
-        ("done", None),
-    ]
-    assert queue[0]["portrait"]["id"] == "a"
-    assert client.get(f"/animations/{with_prompt['id']}").content == b"video"
+        jobs.finish(job, b"video") if job.request else jobs.fail(job.id, "Out of memory")
+    all_jobs = client.get("/api/jobs").json()
+    assert [(j["job"]["status"], j["job"]["error"]) for j in all_jobs] == [("failed", "Out of memory"), ("done", None)]
+    assert all_jobs[0]["portrait"]["id"] == "a"
+    assert client.get(f"/results/{with_prompt['id']}").content == b"video"
 
     # THEN the failed one can be retried, and not the finished one
-    assert client.post(f"/api/animations/{without_prompt['id']}/retry").status_code == 202
-    assert client.post(f"/api/animations/{with_prompt['id']}/retry").status_code == 409
+    assert client.post(f"/api/jobs/{without_prompt['id']}/retry").status_code == 202
+    assert client.post(f"/api/jobs/{with_prompt['id']}/retry").status_code == 409
 
     # THEN a running one can not be deleted, the others can
     assert jobs.claim()
-    assert client.delete(f"/api/animations/{without_prompt['id']}").status_code == 409
-    assert client.delete(f"/api/animations/{with_prompt['id']}").status_code == 204
-    assert client.delete(f"/api/animations/{with_prompt['id']}").status_code == 404
-    assert client.get(f"/animations/{with_prompt['id']}").status_code == 404
+    assert client.delete(f"/api/jobs/{without_prompt['id']}").status_code == 409
+    assert client.delete(f"/api/jobs/{with_prompt['id']}").status_code == 204
+    assert client.delete(f"/api/jobs/{with_prompt['id']}").status_code == 404
+    assert client.get(f"/results/{with_prompt['id']}").status_code == 404
 
     # THEN a portrait without the original can not be animated
-    assert client.post("/api/portraits/b/animations", json={}).status_code == 404
+    assert client.post("/api/portraits/b/jobs", json={"kind": "animation"}).status_code == 404
+
+
+def test_edit_and_continue_with_it(client: TestClient, jobs: JobStore) -> None:
+    assert add_job(client, kind="edit", prompt=" ").status_code == 422
+    edit = add_job(client, kind="edit", prompt="a red cloak", loop=True).json()
+    assert edit["request"] == "a red cloak" and "Keep everything else" in edit["prompt"] and not edit["loop"]
+    job = jobs.claim()
+    assert job
+    jobs.finish(job, b"changed")
+
+    # WHEN the changed portrait is animated
+    animation = add_job(client, kind="animation", source_job_id=edit["id"]).json()
+    # THEN the worker gets it instead of the original
+    assert jobs.get_input(animation["id"]).read_bytes() == b"changed"
+    assert add_job(client, kind="edit", prompt="x", source_job_id=animation["id"]).status_code == 404
+    other = client.post("/api/portraits/b/jobs", json={"kind": "animation", "source_job_id": edit["id"]})
+    assert other.status_code == 404
 
 
 def test_progress(client: TestClient, jobs: JobStore, tmp_path: Path) -> None:
@@ -134,16 +155,16 @@ def test_progress(client: TestClient, jobs: JobStore, tmp_path: Path) -> None:
 
     # WHEN the worker tags one portrait, fails with another one, and there is an animation in the queue
     jobs.set_activity(Activity.TAGGING, done=1, total=2)
-    save_annotations({"a": Annotation(description="An elf", tags={"race": ["elf"]})}, tmp_path)
+    save_annotations({"a": Annotation(description="An elf", tags={"race": ["elf"]}, checked=True)}, tmp_path)
     jobs.add_tag_failure("b", "Broken file")
-    client.post("/api/portraits/a/animations", json={})
+    add_job(client, kind="animation")
 
     # THEN the site sees it without a restart
     progress = client.get("/api/progress").json()
     assert progress["is_worker_alive"] and progress["worker"]["activity"] == "tagging"
     assert progress["tags"]["tagged"] == 1
     assert [(f["portrait"]["id"], f["error"]) for f in progress["tags"]["failures"]] == [("b", "Broken file")]
-    assert progress["animations"]["queued"] == 1
+    assert progress["jobs"]["queued"] == 1
     assert [p["id"] for p in client.get("/api/search", params={"tag": "elf"}).json()["exact"]] == ["a"]
 
     assert client.post("/api/tags/retry").status_code == 202
@@ -155,6 +176,7 @@ def test_progress(client: TestClient, jobs: JobStore, tmp_path: Path) -> None:
 def test_packs_and_pages(client: TestClient) -> None:
     packs = client.get("/api/packs").json()
     assert [(p["pack"]["id"], p["samples"], p["tagged"]) for p in packs] == [("pack-a", ["a"], 0), ("pack-b", ["b"], 0)]
-    for page in ("/packs", "/jobs", "/animations", "/static/common.css"):
-        assert client.get(page).status_code == 200
+    for page in ("/packs", "/jobs", "/gallery", "/static/common.css"):
+        response = client.get(page)
+        assert (response.status_code, response.headers["cache-control"]) == (200, "no-cache")
     assert client.get("/unknown").status_code == 422

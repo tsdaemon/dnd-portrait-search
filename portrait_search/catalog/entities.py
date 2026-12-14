@@ -50,6 +50,7 @@ class Pack(BaseModel):
     duplicates: int = 0
     ai_generated: int = 0
     excluded: int = 0
+    # Too small, or mostly empty
     low_resolution: int = 0
 
 
@@ -69,6 +70,8 @@ class CatalogPortrait(BaseModel):
     description: str | None = None
     # Tags by group, see tags.yaml
     tags: dict[str, list[str]] = Field(default_factory=dict)
+    # The model writes tags, and then checks them
+    is_tagged: bool = False
 
     @property
     def all_tags(self) -> set[str]:

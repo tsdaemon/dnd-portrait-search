@@ -24,6 +24,9 @@ ANNOTATIONS_FILE_NAME = "annotations.json"
 THUMBNAIL_SIZE = (512, 768)
 # Full length portraits are 692 pixels wide. Some packs have an icon instead
 MIN_WIDTH = 400
+# Share of the height that empty bars above and below a wide picture may take
+MAX_BARS = 0.4
+BAR_TOLERANCE = 10
 # Packs reuse the same art with a different crop, mirroring or compression
 DUPLICATE_SIMILARITY = 0.97
 BATCH_SIZE = 64
@@ -114,6 +117,7 @@ class CatalogIndex:
             # A deleted annotation means that the portrait will be tagged again
             annotation = annotations.get(portrait.id)
             portrait.description = annotation.description if annotation else None
+            portrait.is_tagged = annotation is not None and annotation.checked
             portrait.tags = (annotation.tags if annotation else {}) | {"color": portrait.tags.get("color", [])}
 
 
@@ -210,7 +214,7 @@ def _find_portraits(sources: list[Source]) -> tuple[list[Candidate], dict[str, P
                 pack.excluded += 1
                 continue
             with Image.open(io.BytesIO(content)) as image:
-                if image.width < MIN_WIDTH:
+                if image.width < MIN_WIDTH or _get_bars(image) > MAX_BARS:
                     pack.low_resolution += 1
                     continue
             if file_hash in result:
@@ -222,6 +226,16 @@ def _find_portraits(sources: list[Source]) -> tuple[list[Candidate], dict[str, P
             checked_by_human = file_hash in not_ai
             result[file_hash] = Candidate(file_hash, path, name, source, modified, checked_by_human)
     return list(result.values()), packs
+
+
+def _get_bars(image: Image.Image) -> float:
+    """Returns which share of the height the bars take, 0 if there is no bar above or below the picture."""
+    pixels = np.asarray(image.convert("RGB").resize((64, 128)), dtype=np.int16)
+    bars = []
+    for rows in (pixels, pixels[::-1]):
+        is_empty = (np.abs(rows - rows[0, 0]) < BAR_TOLERANCE).all(axis=(1, 2))
+        bars.append(int(np.argmin(is_empty)) / len(rows))
+    return sum(bars) if min(bars) > MAX_BARS / 4 else 0
 
 
 def _get_name(folder: PurePath, portraits: Counter[PurePath]) -> str | None:

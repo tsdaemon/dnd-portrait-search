@@ -10,17 +10,19 @@ from pathlib import Path
 import httpx
 from PIL import Image
 
-from portrait_search.animation.comfy import ComfyAnimator
 from portrait_search.catalog.index import PORTRAIT_FILE_NAME, CatalogIndex, load_annotations, save_annotations
 from portrait_search.catalog.tagger import Tagger
 from portrait_search.core.config import Config
-from portrait_search.jobs import Activity, AnimationJob, JobStore
+from portrait_search.generation.animation import animate
+from portrait_search.generation.comfy import ComfyClient
+from portrait_search.generation.editing import edit
+from portrait_search.jobs import Activity, Job, JobKind, JobStore
 
 from .engines import Engine, EngineError, EngineSwitch
 
 logger = logging.getLogger(__name__)
 
-# Animations wait until the batch ends, this is about a minute
+# Other jobs wait until the batch ends, this is about a minute
 TAG_BATCH = 25
 POLL_SECONDS = 2
 REPORT_SECONDS = 10
@@ -30,30 +32,32 @@ IDLE_SECONDS = 60
 MAX_CRASHES = 2
 
 TAGGER_PORT = 8766
-VIDEO_PORT = 8189
+COMFY_PORT = 8189
+
+ACTIVITIES = {JobKind.ANIMATION: Activity.ANIMATING, JobKind.EDIT: Activity.EDITING}
 
 
 class Worker:
     """
-    Does all the work for the GPU, one thing at a time. Animations go first, because somebody waits for them, and
-    portraits are tagged in batches in between.
+    Does all the work for the GPU, one thing at a time. Animations and edits go first, because somebody waits for them,
+    and portraits are tagged in batches in between.
     """
 
     def __init__(
         self,
         store: JobStore,
         catalog: Path,
-        animator: ComfyAnimator,
+        comfy: ComfyClient,
         tagger: Tagger,
-        use_video: Callable[[], None],
+        use_comfy: Callable[[], None],
         use_tagger: Callable[[], None],
         stop_engine: Callable[[], None],
     ) -> None:
         self.store = store
         self.catalog = catalog
-        self.animator = animator
+        self.comfy = comfy
         self.tagger = tagger
-        self.use_video = use_video
+        self.use_comfy = use_comfy
         self.use_tagger = use_tagger
         self.stop_engine = stop_engine
         self.crashes: Counter[str] = Counter()
@@ -61,43 +65,46 @@ class Worker:
     def step(self) -> bool:
         """Returns if there was anything to do."""
         if self.store.has_queued():
-            self._animate_queue()
+            self._do_queue()
             return True
         return self._tag_batch()
 
-    def _animate_queue(self) -> None:
+    def _do_queue(self) -> None:
         self.store.set_activity(Activity.STARTING)
         try:
-            self.use_video()
+            self.use_comfy()
         except EngineError as e:
             # Waiting does not help, the engine is not set up
-            logger.exception("The video engine did not start")
+            logger.exception("ComfyUI did not start")
             while job := self.store.claim():
                 self.store.fail(job.id, str(e))
             return
-        self.store.set_activity(Activity.ANIMATING)
         while job := self.store.claim():
-            if not self._animate(job):
+            if not self._do_job(job):
                 return
 
-    def _animate(self, job: AnimationJob) -> bool:
+    def _do_job(self, job: Job) -> bool:
         """Returns if the engine still works."""
-        logger.info("Animating portrait %s", job.portrait_id)
+        logger.info("Doing %s of portrait %s", job.kind, job.portrait_id)
+        self.store.set_activity(ACTIVITIES[job.kind])
         try:
             with Image.open(self.store.get_input(job.id)) as image:
-                video = self.animator.animate(image, job.prompt, job.seed, job.loop)
-            self.store.finish(job.id, video)
+                if job.kind == JobKind.ANIMATION:
+                    result = animate(self.comfy, image, job.prompt, job.seed, job.loop)
+                else:
+                    result = edit(self.comfy, image, job.prompt, job.seed)
+            self.store.finish(job, result)
         except httpx.TransportError as e:
-            logger.exception("The video engine crashed")
+            logger.exception("ComfyUI crashed")
             self.crashes[job.id] += 1
             if self.crashes[job.id] >= MAX_CRASHES:
-                self.store.fail(job.id, f"The video engine crashed: {e!r}")
+                self.store.fail(job.id, f"ComfyUI crashed: {e!r}")
             self.store.return_lost_jobs()
             # It may also hang, then it has to be stopped
             self.stop_engine()
             return False
         except Exception as e:
-            logger.exception("Could not animate portrait %s", job.portrait_id)
+            logger.exception("Could not do %s of portrait %s", job.kind, job.portrait_id)
             self.store.fail(job.id, _describe(e))
         return True
 
@@ -106,7 +113,9 @@ class Worker:
             return False
         index = CatalogIndex.load(self.catalog)
         annotations = load_annotations(self.catalog)
-        skipped = annotations.keys() | self.store.get_tag_failures().keys()
+        failures = self.store.get_tag_failures()
+        checked = {portrait_id for portrait_id, annotation in annotations.items() if annotation.checked}
+        skipped = checked | failures.keys()
         batch = [portrait.id for portrait in index.portraits if portrait.id not in skipped][:TAG_BATCH]
         if not batch:
             return False
@@ -127,7 +136,12 @@ class Worker:
             self.store.set_activity(Activity.TAGGING, done=i, total=len(batch))
             try:
                 with Image.open(index.originals[portrait_id] / PORTRAIT_FILE_NAME) as image:
-                    annotations[portrait_id] = self.tagger.annotate(image.convert("RGB"))
+                    image = image.convert("RGB")  # type: ignore[assignment]
+                    # Tags from older versions only have to be checked
+                    annotation = annotations.get(portrait_id)
+                    annotations[portrait_id] = (
+                        self.tagger.check(image, annotation) if annotation else self.tagger.annotate(image)
+                    )
                 tagged += 1
             except httpx.TransportError as e:
                 logger.exception("The tagging engine crashed")
@@ -170,7 +184,7 @@ def main() -> None:
     store.set_activity(Activity.IDLE)
     threading.Thread(target=_report_forever, args=(store,), daemon=True).start()
 
-    tagger_url, video_url = f"http://127.0.0.1:{TAGGER_PORT}", f"http://127.0.0.1:{VIDEO_PORT}"
+    tagger_url, comfy_url = f"http://127.0.0.1:{TAGGER_PORT}", f"http://127.0.0.1:{COMFY_PORT}"
     logs = config.local_data_folder / "logs"
     tagger_engine = Engine(
         name="llama-server",
@@ -178,19 +192,19 @@ def main() -> None:
         health_url=f"{tagger_url}/health",
         log=logs / "llama-server.log",
     )
-    video_engine = Engine(
+    comfy_engine = Engine(
         name="ComfyUI",
-        command=("scripts/comfyui-server.sh", str(VIDEO_PORT)),
-        health_url=f"{video_url}/system_stats",
+        command=("scripts/comfyui-server.sh", str(COMFY_PORT)),
+        health_url=f"{comfy_url}/system_stats",
         log=logs / "comfyui.log",
     )
     engines = EngineSwitch()
     worker_loop = Worker(
         store,
         config.catalog_folder,
-        ComfyAnimator(video_url),
+        ComfyClient(comfy_url),
         Tagger(tagger_url),
-        use_video=lambda: engines.use(video_engine),
+        use_comfy=lambda: engines.use(comfy_engine),
         use_tagger=lambda: engines.use(tagger_engine),
         stop_engine=engines.stop,
     )
@@ -198,7 +212,13 @@ def main() -> None:
     last_work = time.monotonic()
     try:
         while True:
-            if worker_loop.step():
+            try:
+                has_worked = worker_loop.step()
+            except Exception:
+                # For example, the catalog is being built again at this moment
+                logger.exception("Unexpected error, trying again")
+                has_worked = False
+            if has_worked:
                 last_work = time.monotonic()
                 continue
             store.set_activity(Activity.IDLE)
