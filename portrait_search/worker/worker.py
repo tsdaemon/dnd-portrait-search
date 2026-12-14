@@ -1,3 +1,4 @@
+import fcntl
 import logging
 import signal
 import threading
@@ -172,14 +173,18 @@ def _report_forever(store: JobStore) -> None:
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)
-    # Stop the engine too when the worker is stopped
-    signal.signal(signal.SIGTERM, signal.default_int_handler)
+    # Stop the engine too when the worker is stopped, or when its terminal is closed
+    for stop_signal in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(stop_signal, signal.default_int_handler)
 
     config = Config()
     store = JobStore(config.animations_folder)
-    worker = store.get_worker()
-    if worker and worker.is_alive:
-        raise SystemExit("Another worker is running, or it stopped less than a minute ago")
+    # The system releases the lock even if the worker is killed
+    lock = open(config.animations_folder / "worker.lock", "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        raise SystemExit("Another worker is running")
     store.return_lost_jobs()
     store.set_activity(Activity.IDLE)
     threading.Thread(target=_report_forever, args=(store,), daemon=True).start()
@@ -228,6 +233,9 @@ def main() -> None:
     except KeyboardInterrupt:
         logger.info("Stopping")
     finally:
+        # The second signal must not interrupt this
+        for stop_signal in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            signal.signal(stop_signal, signal.SIG_IGN)
         engines.stop()
         store.remove_worker()
 

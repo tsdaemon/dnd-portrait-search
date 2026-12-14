@@ -42,6 +42,14 @@ tasks:
     cmds:
       - uv run python -m portrait_search.worker.worker
 
+  dev:
+    desc: Run the site and the worker together under mprocs, press q there to stop both
+    preconditions:
+      - sh: command -v mprocs
+        msg: Install mprocs before running task dev, or run task web and task worker in two terminals.
+    cmds:
+      - mprocs
+
   web:
     desc: Run the search site on http://127.0.0.1:8765 (PORT=... to change)
     vars:

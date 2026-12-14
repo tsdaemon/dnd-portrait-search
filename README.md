@@ -8,13 +8,14 @@ portrait in all the sizes the pack has. Originals are served from the folders of
 
 ## Quick start
 
-You need [uv](https://docs.astral.sh/uv/) and [Task](https://taskfile.dev/). A GPU is optional.
+You need [uv](https://docs.astral.sh/uv/), [Task](https://taskfile.dev/) and
+[mprocs](https://github.com/pvolok/mprocs). A GPU is only needed for the worker, which tags, changes and animates
+portraits. Without it, or without mprocs, run `task web`, and `task worker` in another terminal.
 
 ```bash
 task setup   # install dependencies, create sources.yaml
 task index   # build the catalog, downloads about 2.2 GB of models the first time
-task web     # http://127.0.0.1:8765
-task worker  # optional: tags and animates portraits on the GPU, in another terminal
+task dev     # the site on http://127.0.0.1:8765 and the worker, with mprocs
 ```
 
 Before `task index`, list your unpacked packs in `sources.yaml`. `task` shows all the commands.

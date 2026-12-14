@@ -1,0 +1,5 @@
+procs:
+  web:
+    shell: task web
+  worker:
+    shell: task worker
