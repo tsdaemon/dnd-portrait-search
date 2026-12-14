@@ -22,22 +22,23 @@
   button:disabled { opacity: .5; cursor: default; }
   #animations { margin-top: 36px; }
   h2 { font-size: 1.15rem; margin: 0 0 14px; }
-  #videos { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 24px 20px; }
+  #videos { display: grid; grid-template-columns: repeat(auto-fill, min(100%, var(--video-width, 320px))); gap: 24px 20px; }
   #animate + p { margin-top: 10px; }
   video { display: block; width: 100%; border-radius: 6px; background: var(--line); }
   #side { display: flex; flex-direction: column; min-width: 0; }
   #description, #tags { margin: 14px 0 0; }
-  #smaller { display: grid; grid-template-columns: repeat(2, minmax(0, 200px)); gap: 20px; align-items: end;
+  #smaller { display: grid; grid-template-columns: repeat(2, minmax(0, var(--small-width, 120px))); gap: 20px; align-items: end;
     margin-top: auto; padding-top: 20px; }
+  #smaller figcaption { font-size: .8rem; white-space: nowrap; }
   #smaller img { width: 100%; aspect-ratio: 330 / 432; object-fit: cover; }
   figure { margin: 0; max-width: 100%; }
   figcaption { margin-top: 6px; font-size: .875rem; color: var(--muted); }
   img { display: block; max-width: 100%; height: auto; border-radius: 6px; background: var(--line); }
   /* Not more than the window, and about a half of its width */
-  #full img { height: min(clamp(560px, 100vh - 150px, 900px), 68vw); width: auto; }
+  #full img { height: min(clamp(560px, 100vh - 150px, 900px), 68vw, var(--full-height, 1024px)); width: auto; }
   @media (max-width: 820px) {
     #view { grid-template-columns: minmax(0, 1fr); gap: 20px; }
-    #full img { height: auto; width: 100%; max-width: 460px; }
+    #full img { height: auto; width: 100%; max-width: min(460px, var(--full-width, 692px)); }
   }
 </style>
 </head>
@@ -80,6 +81,25 @@
 
   if (document.referrer.startsWith(`${location.origin}/?`)) byId("back").href = document.referrer;
 
+  const VIDEO_WIDTH = 480;
+
+  // Pictures are never bigger than their real size in pixels of the screen, otherwise they are blurry
+  function limitSizes() {
+    const set = (name, pixels) => byId("view").parentElement.style.setProperty(name, `${pixels / devicePixelRatio}px`);
+    const full = document.querySelector("#full img");
+    if (full?.naturalWidth) {
+      set("--full-width", full.naturalWidth);
+      set("--full-height", full.naturalHeight);
+    }
+    // Both have the same width, so it is limited by the smallest one
+    const widths = [...document.querySelectorAll("#smaller img")].map(image => image.naturalWidth).filter(Boolean);
+    if (widths.length) set("--small-width", Math.min(...widths));
+    set("--video-width", VIDEO_WIDTH);
+  }
+  // It also happens when the scale of the page or the screen changes
+  addEventListener("resize", limitSizes);
+  limitSizes();
+
   function figure(size, name) {
     const link = document.createElement("a");
     link.href = `/originals/${id}/${size}`;
@@ -88,6 +108,7 @@
     const caption = document.createElement("figcaption");
     caption.textContent = LABELS[size];
     image.addEventListener("load", () => {
+      limitSizes();
       caption.textContent = `${LABELS[size]}, ${image.naturalWidth} × ${image.naturalHeight}`;
     });
     image.src = link.href;
