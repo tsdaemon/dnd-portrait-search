@@ -17,9 +17,9 @@
   form input[name=prompt] { flex: 1; min-width: 0; padding: 9px 12px; font: inherit; color: inherit;
     background: var(--surface); border: 1px solid var(--line); border-radius: 8px; }
   form button { min-width: 104px; }
-  #progress { display: grid; gap: 10px; margin-top: 14px; font-size: .9rem; }
+  #progress { display: grid; gap: 14px; margin-top: 14px; font-size: .9rem; }
   #progress:empty { display: none; }
-  #progress progress { height: 8px; margin-top: 4px; }
+  #progress .job-progress { margin-top: 4px; }
   form button { padding: 0 18px; font: inherit; font-weight: 600; border: 0; border-radius: 8px;
     background: var(--accent); color: var(--on-accent); cursor: pointer; }
   #results-section { margin-top: 36px; }
@@ -75,7 +75,8 @@
         <button>Animate</button>
         <label><input type="checkbox" name="loop"> Seamless loop, with less movement</label>
       </form>
-      <div id="progress" role="status"></div>
+      <p id="message" class="error" role="status"></p>
+      <div id="progress"></div>
       <div id="smaller"></div>
     </div>
   </div>
@@ -188,32 +189,40 @@
 
   const KINDS = { animation: "Animation", edit: "Change" };
 
-  function progressItem(job, queue, usual) {
-    const item = element("div");
-    const name = `${KINDS[job.kind]}${job.request ? `: ${job.request}` : ""}`;
-    const link = element("a", "", "Queue");
-    link.href = "/jobs";
-    if (job.status === "failed") {
-      item.className = "error";
-      item.append(`${name}. Failed: ${job.error} `, link);
-      return item;
+  const unfinished = new Map();
+
+  function showUnfinished(jobs, details) {
+    for (const [jobId, item] of unfinished) {
+      const job = jobs.find(job => job.id === jobId);
+      if (job?.status === item.status || (job && job.status !== "failed" && item.status !== "failed")) continue;
+      item.node.remove();
+      unfinished.delete(jobId);
     }
-    const bar = element("progress");
-    const ahead = queue.indexOf(job.id);
-    const elapsed = job.started ? secondsBetween(job.started, Date.now()) : 0;
-    if (job.status === "running") {
-      item.append(`${name}. ${formatDuration(elapsed)}${usual ? ` of about ${formatDuration(usual)}` : ""}. `, link);
-      if (usual) Object.assign(bar, { max: usual, value: Math.min(elapsed, usual * 0.97) });
-    } else {
-      item.append(`${name}. ${ahead > 0 ? `${ahead} ahead in the queue` : "Starting"}. `, link);
-      if (ahead > 0) Object.assign(bar, { max: 1, value: 0 });
+    for (const job of jobs) {
+      if (!unfinished.has(job.id)) {
+        const node = element("div", job.status === "failed" ? "error" : "");
+        const name = element("div", "", `${KINDS[job.kind]}${job.request ? `: ${job.request}` : ""}. `);
+        const link = element("a", "", "Queue");
+        link.href = "/jobs";
+        name.append(link);
+        node.append(name);
+        let progress = null;
+        if (job.status === "failed") {
+          node.append(`Failed: ${job.error}`);
+        } else {
+          progress = new JobProgress(job);
+          node.append(progress.node);
+        }
+        byId("progress").append(node);
+        unfinished.set(job.id, { node, progress, status: job.status });
+      }
+      unfinished.get(job.id).progress?.update(job, details);
     }
-    item.append(bar);
-    return item;
   }
 
   // Returns if something is not ready yet
-  function showJobs({ jobs, queue, usual_seconds: usual }) {
+  function showJobs(details) {
+    const { jobs } = details;
     // Only add new ones, so that the videos keep playing
     for (const job of jobs.toReversed()) {
       if (job.status !== "done" || shown.has(job.id)) continue;
@@ -221,9 +230,10 @@
       byId("results").prepend(resultFigure(job));
     }
     byId("results-section").hidden = !byId("results").children.length;
-    const unfinished = jobs.filter(job => job.status !== "done").toReversed();
-    byId("progress").replaceChildren(...unfinished.map(job => progressItem(job, queue, usual[job.kind])));
-    return unfinished.some(job => job.status !== "failed");
+    const others = jobs.filter(job => job.status !== "done").toReversed();
+    byId("message").textContent = "";
+    showUnfinished(others, details);
+    return others.some(job => job.status !== "failed");
   }
 
   let checking = false;
@@ -235,7 +245,7 @@
       try {
         isWaiting = showJobs(await (await fetch(`/api/portraits/${id}`)).json());
       } catch {
-        byId("progress").textContent = "The site does not answer, trying again…";
+        byId("message").textContent = "The site does not answer, trying again…";
       }
       await new Promise(resolve => setTimeout(resolve, 1500));
     }
@@ -254,7 +264,7 @@
         }),
       }).catch(() => null);
       if (response?.ok) checkJobs();
-      else byId("progress").textContent = "Could not add the job. Check that the site is running and try again.";
+      else byId("message").textContent = "Could not add the job. Check that the site is running and try again.";
     });
   }
 

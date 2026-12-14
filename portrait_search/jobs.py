@@ -199,12 +199,12 @@ class JobStore:
             )
 
     def retry(self, job_id: str) -> bool:
-        """Returns a failed job to the queue."""
+        """Puts a failed job to the end of the queue."""
         with self._connect() as connection:
             cursor = connection.execute(
-                "UPDATE jobs SET status = 'queued', error = NULL, started = NULL, finished = NULL "
+                "UPDATE jobs SET status = 'queued', error = NULL, created = ?, started = NULL, finished = NULL "
                 "WHERE id = ? AND status = 'failed'",
-                (job_id,),
+                (_now(), job_id),
             )
         return cursor.rowcount > 0
 

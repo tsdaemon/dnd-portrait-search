@@ -217,3 +217,20 @@ def test_old_tags_are_only_checked(worker: Worker, catalog: Path) -> None:
     worker.step()
     annotations = load_annotations(catalog)
     assert annotations["0"] == Annotation(description="Old", tags={"weapon": ["whip"]}, checked=True)
+
+
+def test_tagging_stops_when_somebody_waits(
+    worker: Worker, store: JobStore, catalog: Path, original: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    annotate = worker.tagger.annotate
+
+    def annotate_and_ask_for_animation(image: Image.Image) -> Annotation:
+        add(store, original, "good")
+        return annotate(image)
+
+    monkeypatch.setattr(worker.tagger, "annotate", annotate_and_ask_for_animation)
+    worker.step()
+    assert len(load_annotations(catalog)) == 1
+    monkeypatch.setattr(worker.tagger, "annotate", annotate)
+    worker.step()
+    assert [job.status for job in store.get_all()] == [JobStatus.DONE]

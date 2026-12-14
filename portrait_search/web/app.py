@@ -1,5 +1,6 @@
 import random
 from collections import Counter
+from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
 from typing import Any
@@ -14,6 +15,7 @@ from portrait_search.catalog.entities import CatalogPortrait, Pack, Setting, Sty
 from portrait_search.catalog.index import ANNOTATIONS_FILE_NAME, CatalogIndex, load_annotations
 from portrait_search.catalog.search import CatalogSearch, Filters, SearchResult
 from portrait_search.core.config import Config
+from portrait_search.estimate import get_left_seconds
 from portrait_search.generation import animation, editing
 from portrait_search.jobs import Job, JobKind, JobStatus, JobStore, WorkerState
 
@@ -45,7 +47,10 @@ class PortraitDetails(BaseModel):
     jobs: list[Job]
     # Ids of all the jobs that are running or waiting, in their order
     queue: list[str]
-    usual_seconds: dict[JobKind, float | None]
+    # Seconds until each of them is ready
+    left_seconds: dict[str, float]
+    worker: WorkerState | None
+    is_worker_alive: bool
 
 
 class JobRequest(BaseModel):
@@ -70,7 +75,9 @@ class JobProgress(BaseModel):
     done: int
     failed: int
     usual_seconds: dict[JobKind, float | None]
-    left_seconds: float
+    # Ids of jobs that are running or waiting, in their order, and seconds until each of them is ready
+    queue: list[str]
+    left_seconds: dict[str, float]
 
 
 class TagFailure(BaseModel):
@@ -178,13 +185,18 @@ def create_app(index: CatalogIndex, encoder: Encoder, jobs: JobStore, catalog_fo
     def get_usual_seconds() -> dict[JobKind, float | None]:
         return {kind: jobs.get_usual_seconds(kind) for kind in JobKind}
 
+    def get_queue(worker: WorkerState | None) -> tuple[list[str], dict[str, float]]:
+        # The running one was created before those that wait
+        queue = sorted((job for job in jobs.get_all() if job.status in UNFINISHED), key=lambda job: job.created)
+        left_seconds = get_left_seconds(queue, worker, get_usual_seconds(), datetime.now(UTC))
+        return [job.id for job in queue], left_seconds
+
     @app.get("/api/progress")
     def progress() -> Progress:
         refresh_tags()
-        all_jobs = jobs.get_all()
-        counts = Counter(job.status for job in all_jobs)
-        usual_seconds = get_usual_seconds()
+        counts = Counter(job.status for job in jobs.get_all())
         worker = jobs.get_worker()
+        queue, left_seconds = get_queue(worker)
         return Progress(
             worker=worker,
             is_worker_alive=worker is not None and worker.is_alive,
@@ -193,8 +205,9 @@ def create_app(index: CatalogIndex, encoder: Encoder, jobs: JobStore, catalog_fo
                 running=counts[JobStatus.RUNNING],
                 done=counts[JobStatus.DONE],
                 failed=counts[JobStatus.FAILED],
-                usual_seconds=usual_seconds,
-                left_seconds=sum(usual_seconds[job.kind] or 0 for job in all_jobs if job.status in UNFINISHED),
+                usual_seconds=get_usual_seconds(),
+                queue=queue,
+                left_seconds=left_seconds,
             ),
             tags=TagProgress(
                 tagged=sum(portrait.is_tagged for portrait in index.portraits),
@@ -217,14 +230,16 @@ def create_app(index: CatalogIndex, encoder: Encoder, jobs: JobStore, catalog_fo
         if portrait_id not in portraits:
             raise HTTPException(404, "Portrait not found")
         sizes = [size for size in Size if get_original(portrait_id, size).is_file()]
-        # The running one was created before those that wait
-        queue = sorted((job for job in jobs.get_all() if job.status in UNFINISHED), key=lambda job: job.created)
+        worker = jobs.get_worker()
+        queue, left_seconds = get_queue(worker)
         return PortraitDetails(
             portrait=portraits[portrait_id],
             sizes=sizes,
             jobs=jobs.get_all(portrait_id),
-            queue=[job.id for job in queue],
-            usual_seconds=get_usual_seconds(),
+            queue=queue,
+            left_seconds=left_seconds,
+            worker=worker,
+            is_worker_alive=worker is not None and worker.is_alive,
         )
 
     @app.post("/api/portraits/{portrait_id}/jobs", status_code=202)

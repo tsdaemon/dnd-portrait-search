@@ -104,6 +104,9 @@ def test_jobs(client: TestClient, jobs: JobStore) -> None:
     assert without_prompt["request"] == "" and "breathes" in without_prompt["prompt"] and without_prompt["loop"]
     assert with_prompt["seed"] != without_prompt["seed"]
     assert details["queue"] == [with_prompt["id"], without_prompt["id"]]
+    left = details["left_seconds"]
+    assert 0 < left[with_prompt["id"]] < left[without_prompt["id"]]
+    assert not details["is_worker_alive"]
     assert client.get(f"/results/{with_prompt['id']}").status_code == 404
 
     # WHEN the worker makes the first one, and can not make the second one

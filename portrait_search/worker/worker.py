@@ -23,7 +23,6 @@ from .engines import Engine, EngineError, EngineSwitch
 
 logger = logging.getLogger(__name__)
 
-# Other jobs wait until the batch ends, this is about a minute
 TAG_BATCH = 25
 POLL_SECONDS = 2
 REPORT_SECONDS = 10
@@ -134,6 +133,9 @@ class Worker:
         started = datetime.now(UTC)
         tagged = 0
         for i, portrait_id in enumerate(batch):
+            # Somebody waits for a change or an animation, tags can be finished later
+            if self.store.has_queued():
+                break
             self.store.set_activity(Activity.TAGGING, done=i, total=len(batch))
             try:
                 with Image.open(index.originals[portrait_id] / PORTRAIT_FILE_NAME) as image:

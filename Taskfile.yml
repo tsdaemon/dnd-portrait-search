@@ -55,7 +55,10 @@ tasks:
     vars:
       PORT: '{{.PORT | default "8765"}}'
     cmds:
-      - uv run uvicorn --factory portrait_search.web.app:create_default_app --host 127.0.0.1 --port {{.PORT}} {{.CLI_ARGS}}
+      # Pages are read from the disk at once, so the code has to be as new as they are
+      - >-
+        uv run uvicorn --factory portrait_search.web.app:create_default_app --host 127.0.0.1 --port {{.PORT}}
+        --reload --reload-dir portrait_search {{.CLI_ARGS}}
 
   test:
     desc: Run tests, except for those that need MongoDB

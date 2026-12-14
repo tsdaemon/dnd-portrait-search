@@ -30,7 +30,7 @@
   </nav>
   <h1>Jobs</h1>
   <p class="muted" id="summary" role="status"></p>
-  <p class="error" id="stopped" hidden>The worker is not running, so nothing is being done. Start it with "task worker".</p>
+  <p class="error" id="stopped" hidden>The worker is not running, so nothing is being done. Start it with "task dev".</p>
   <h2>Now</h2>
   <div class="panel">
     <div class="row"><strong id="activity"></strong><span class="muted" id="activity-time"></span></div>
@@ -60,7 +60,6 @@
     editing: "Changing a portrait",
     tagging: "Tagging portraits",
   };
-  const STATUSES = { queued: "In the queue", running: "In progress", failed: "Failed" };
 
   function portraitItem(portrait, portraitId) {
     const item = element("li", "job");
@@ -85,20 +84,27 @@
     return button;
   }
 
-  function queueItem({ job, portrait }, usual) {
+  const items = new Map();
+
+  function queueItem({ job, portrait }, counts) {
+    // A new item is only made when the status changes, the bar stays the same
+    const old = items.get(job.id);
+    const state = { ...counts, worker: lastWorker, is_worker_alive: isWorkerAlive };
+    if (old?.status === job.status) {
+      old.progress?.update(job, state);
+      return old.item;
+    }
     const [item, text] = portraitItem(portrait, job.portrait_id);
     const kind = job.kind === "edit" ? "Change" : job.loop ? "Animation, seamless loop" : "Animation";
     const request = `${kind}: ${job.request || "movement chosen by tags"}`;
-    const elapsed = secondsBetween(job.started, Date.now());
-    const time = job.status === "running"
-      ? `${formatDuration(elapsed)}${usual ? ` of about ${formatDuration(usual)}` : ""}`
-      : `added ${new Date(job.created).toLocaleString()}`;
-    text.append(element("p", "", request), element("p", "muted", `${STATUSES[job.status]}, ${time}`));
-    if (job.status === "running" && usual) {
-      const bar = element("progress");
-      bar.max = usual;
-      bar.value = Math.min(elapsed, usual * 0.97);
-      text.append(bar);
+    text.append(element("p", "", request));
+    let progress = null;
+    if (job.status === "failed") {
+      text.append(element("p", "muted", `Failed, added ${new Date(job.created).toLocaleString()}`));
+    } else {
+      progress = old?.progress ?? new JobProgress(job);
+      progress.update(job, state);
+      text.append(progress.node);
     }
     if (job.error) text.append(element("p", "error", job.error));
     const actions = element("div", "actions");
@@ -106,8 +112,12 @@
     if (job.status === "failed") actions.append(action("Retry", "POST", `${url}/retry`), action("Delete", "DELETE", url));
     if (job.status === "queued") actions.append(action("Cancel", "DELETE", url));
     item.append(actions);
+    items.set(job.id, { item, progress, status: job.status });
     return item;
   }
+
+  let lastWorker = null;
+  let isWorkerAlive = false;
 
   function setProgress(id, value, total) {
     byId(id).max = total || 1;
@@ -118,8 +128,10 @@
     const waiting = counts.queued + counts.running;
     const untagged = tags.total - tags.tagged - tags.failures.length;
     byId("stopped").hidden = isAlive;
+    lastWorker = worker;
+    isWorkerAlive = isAlive;
 
-    const left = counts.left_seconds + untagged * (tags.usual_seconds ?? 0);
+    const left = Math.max(0, ...Object.values(counts.left_seconds)) + untagged * (tags.usual_seconds ?? 0);
     byId("summary").textContent = waiting + untagged
       ? `Left: ${waiting} changes and animations, ${untagged} portraits to tag${left ? `, about ${formatDuration(left)}` : ""}`
       : "Everything is done";
@@ -152,7 +164,12 @@
     const queue = jobs.filter(({ job }) => job.status !== "done");
     queue.sort((a, b) => order[a.job.status] - order[b.job.status] || a.job.created.localeCompare(b.job.created));
     byId("queue-section").hidden = !queue.length;
-    byId("queue").replaceChildren(...queue.map(item => queueItem(item, counts.usual_seconds[item.job.kind])));
+    const nodes = queue.map(item => queueItem(item, counts));
+    // Moving nodes stops their movement, so only do it when the list has changed
+    const current = [...byId("queue").children];
+    if (nodes.length !== current.length || nodes.some((node, i) => node !== current[i])) {
+      byId("queue").replaceChildren(...nodes);
+    }
 
     byId("failures-section").hidden = !tags.failures.length;
     byId("failures").replaceChildren(...tags.failures.map(({ portrait, error }) => {
