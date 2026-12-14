@@ -11,6 +11,7 @@
   --danger: light-dark(#a3261c, #f0958c);
 }
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.45 system-ui, sans-serif; }
 main, footer { max-width: 1240px; margin: 0 auto; padding: 0 20px; }
 main { padding-bottom: 48px; }
